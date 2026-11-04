@@ -50,6 +50,11 @@ export function ChatScreen({
     return () => setViewingRoom(null);
   }, [room]);
 
+  // 草稿属于具体房间：切房间不能把 A 房打到一半的话带到 B 房
+  useEffect(() => {
+    setDraft('');
+  }, [room]);
+
   useEffect(() => {
     let cancelled = false;
     void (async () => {
