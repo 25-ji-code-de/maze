@@ -119,6 +119,9 @@ export function ChatScreen({
           placeholder="说点什么…"
           placeholderTextColor="#7c7391"
           multiline
+          // 中文输入法下点按钮会先丢焦点、组合内容随之丢失，draft 是空的；
+          // 让回车直接提交，组合内容会先落定再触发 send。
+          submitBehavior="submit"
           onSubmitEditing={send}
         />
         <Pressable style={styles.sendButton} onPress={send}>
