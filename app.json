@@ -1,0 +1,17 @@
+{
+  "expo": {
+    "name": "Nightcord",
+    "slug": "nightcord-mobile",
+    "version": "0.1.0",
+    "scheme": "nightcordapp",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "android": {
+      "package": "net.de5.nightcord.mobile",
+      "permissions": ["android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS"],
+      "edgeToEdgeEnabled": true
+    },
+    "plugins": ["expo-sqlite", "expo-notifications"]
+  }
+}

@@ -1,0 +1,171 @@
+/*
+ * Nightcord Relay - 第三方客户端（Expo）
+ * Copyright (C) 2026 The 25-ji-code-de Team
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  FlatList,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import type { Settings } from '../config';
+import { listMessages, type StoredMessage } from '../db';
+import { relayClient } from '../net/relay-ws';
+import { setForegroundRoom } from '../notify';
+import { SekaiText } from '../sekai/render';
+import { chatStore, type Status } from '../store';
+
+const STATUS_TEXT: Record<Status, string> = {
+  idle: '未连接',
+  connecting: '连接中…',
+  online: '在线',
+  offline: '离线',
+  auth_failed: '设备凭据无效',
+};
+
+export function ChatScreen({
+  settings,
+  onOpenSettings,
+}: {
+  settings: Settings;
+  onOpenSettings: () => void;
+}) {
+  const state = useSyncExternalStore(chatStore.subscribe, chatStore.getState);
+  const [draft, setDraft] = useState('');
+  const listRef = useRef<FlatList<StoredMessage> | null>(null);
+
+  useEffect(() => {
+    setForegroundRoom(settings.room);
+    return () => setForegroundRoom(null);
+  }, [settings.room]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const cached = await listMessages(settings.room, 200);
+      if (!cancelled) chatStore.mergeMessages(cached);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.room]);
+
+  const send = () => {
+    const body = draft.trim();
+    if (!body) return;
+    setDraft('');
+    void relayClient.send(body);
+  };
+
+  const statusLine = [
+    STATUS_TEXT[state.status],
+    state.upstream === 'down' ? '上游断开' : null,
+    state.detail || null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  return (
+    <KeyboardAvoidingView
+      style={styles.root}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <View style={styles.header}>
+        <View>
+          <Text style={styles.room}># {settings.room}</Text>
+          <Text style={styles.status}>{statusLine}</Text>
+        </View>
+        <Pressable onPress={onOpenSettings} hitSlop={12}>
+          <Text style={styles.settings}>设置</Text>
+        </Pressable>
+      </View>
+
+      <FlatList
+        ref={listRef}
+        data={state.messages}
+        keyExtractor={(item) => `${item.room}:${item.seq}`}
+        contentContainerStyle={styles.list}
+        renderItem={({ item }) => (
+          <View style={styles.row}>
+            <Text style={[styles.sender, item.self && styles.self]}>{item.sender || '未知'}</Text>
+            <SekaiText body={item.body} style={styles.body} />
+          </View>
+        )}
+        onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
+      />
+
+      {state.pending.length > 0 ? (
+        <Text style={styles.pending}>{state.pending.length} 条待发送，等待中继确认…</Text>
+      ) : null}
+
+      <View style={styles.composer}>
+        <TextInput
+          style={styles.input}
+          value={draft}
+          onChangeText={setDraft}
+          placeholder="说点什么…"
+          placeholderTextColor="#7c7391"
+          multiline
+          onSubmitEditing={send}
+        />
+        <Pressable style={styles.sendButton} onPress={send}>
+          <Text style={styles.sendText}>发送</Text>
+        </Pressable>
+      </View>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: '#1b1726' },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#2c2540',
+  },
+  room: { color: '#f2edff', fontSize: 16, fontWeight: '600' },
+  status: { color: '#9c93b3', fontSize: 12, marginTop: 2 },
+  settings: { color: '#9d7fe8', fontSize: 14 },
+  list: { paddingHorizontal: 16, paddingVertical: 12, gap: 10 },
+  row: { gap: 2 },
+  sender: { color: '#a79bbd', fontSize: 12 },
+  self: { color: '#9d7fe8' },
+  body: { color: '#f2edff', fontSize: 15, lineHeight: 21 },
+  pending: { color: '#9c93b3', fontSize: 12, paddingHorizontal: 16, paddingBottom: 4 },
+  composer: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+    padding: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#2c2540',
+  },
+  input: {
+    flex: 1,
+    maxHeight: 120,
+    color: '#f2edff',
+    backgroundColor: '#241f33',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 15,
+  },
+  sendButton: {
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    borderRadius: 10,
+    backgroundColor: '#7c6fac',
+  },
+  sendText: { color: '#ffffff', fontWeight: '600' },
+});
