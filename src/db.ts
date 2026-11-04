@@ -40,6 +40,18 @@ type OutboxRow = {
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
+/**
+ * expo-sqlite 的 withTransactionAsync 不可重入：历史回填与实时消息并发写入
+ * 会抛 "cannot start a transaction within a transaction"。所有写入排成一队。
+ */
+let writeChain: Promise<unknown> = Promise.resolve();
+
+function serializedWrite<T>(task: () => Promise<T>): Promise<T> {
+  const run = writeChain.then(task, task);
+  writeChain = run.catch(() => undefined);
+  return run;
+}
+
 async function open(): Promise<SQLite.SQLiteDatabase> {
   const db = await SQLite.openDatabaseAsync('nightcord.db');
   await db.execAsync(`
@@ -85,8 +97,8 @@ export async function setKey(key: string, value: string): Promise<void> {
 
 export async function insertMessages(room: string, messages: StoredMessage[]): Promise<void> {
   if (!messages.length) return;
-  const db = await getDb();
-  await db.withTransactionAsync(async () => {
+  await serializedWrite(async () => {
+    const db = await getDb();
     for (const message of messages) {
       await db.runAsync(
         'INSERT OR IGNORE INTO messages(room, seq, ts, sender, body, self) VALUES (?, ?, ?, ?, ?, ?)',

@@ -12,14 +12,14 @@ let appActive = false;
 let foregroundRoom: string | null = null;
 
 /**
- * 前台不弹系统横幅：用户正看着 App 时由界面自己呈现。
- * 后台/锁屏时这里不会生效，交给系统按 hi 通道展示。
+ * 这里一律允许展示：是否该打扰用户已经由 notifyMessage 按
+ * 「是否正在看这个房间」判过了，再吞一次会让「在别的界面收到消息」静默丢失。
  */
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
-    shouldShowBanner: false,
-    shouldShowList: false,
-    shouldPlaySound: false,
+    shouldShowBanner: true,
+    shouldShowList: true,
+    shouldPlaySound: true,
     shouldSetBadge: false,
   }),
 });
@@ -34,12 +34,18 @@ export function setForegroundRoom(room: string | null): void {
 
 export async function ensureNotificationPermission(): Promise<boolean> {
   if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync('default', {
-      name: '消息',
-      importance: Notifications.AndroidImportance.HIGH,
-      vibrationPattern: [0, 200, 120, 200],
-      lightColor: '#7c6fac',
-    });
+    try {
+      // Expo Go 的 channel manager 会抛 NPE（development build 正常），
+      // 失败也不该挡住后面的授权流程。
+      await Notifications.setNotificationChannelAsync('default', {
+        name: '消息',
+        importance: Notifications.AndroidImportance.HIGH,
+        sound: 'default',
+        enableVibrate: true,
+      });
+    } catch {
+      /* 忽略：没有渠道就用系统默认 */
+    }
   }
   const current = await Notifications.getPermissionsAsync();
   if (current.granted) return true;

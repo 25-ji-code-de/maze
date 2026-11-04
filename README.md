@@ -26,7 +26,23 @@ npm install
 npx expo start          # 手机 Expo Go 扫码
 ```
 
-在设置页填：
+### 一条深链完成配置
+
+手机上逐字输入 64 位 token 很痛苦，用 `setup` 深链一次写入：
+
+```bash
+# standalone / development build
+adb shell am start -a android.intent.action.VIEW \
+  -d 'nightcordapp://setup?relay=<urlencode(中继地址)>&auth=<deviceId:token>&room=nightcord-test'
+
+# Expo Go（没有自定义 scheme，走 exp:// 的 --/ 约定）
+adb shell "am start -a android.intent.action.VIEW -d \
+  'exp://127.0.0.1:8081/--/setup?relay=ws%3A%2F%2F127.0.0.1%3A8787%2Fv1%2Fws&auth=<deviceId%3Atoken>&room=nightcord-test' host.exp.exponent"
+```
+
+注意两点：`&` 必须由设备端 shell 的单引号包住（否则会被截断成后台命令）；setup 会把设备凭据带进 URL，只适合本机/局域网自用。
+
+也可以照旧在设置页填：
 
 | 字段 | 例子 |
 |---|---|
@@ -67,6 +83,22 @@ node --test test/*.test.ts     # 分词器：28 个用例，含与网页端逐 t
 npx tsc --noEmit               # 类型检查
 npx expo export --platform android --output-dir /tmp/nc-export   # 打包验证
 ```
+
+### 在真机上实测过的（SOG06 + Expo Go 58.0.5，USB + adb reverse）
+
+| 项 | 结果 |
+|---|---|
+| Metro 打包 / 冷启动 | 通过（816 modules） |
+| `setup` 深链写入设置并持久化 | 通过 |
+| 连接中继、状态「在线」 | 通过 |
+| 历史回填（中继影子库 100 条） | 通过，按 seq 升序、自动滚到底 |
+| 上游实时消息（从电脑以另一台设备发送） | 通过，3 秒内出现在列表 |
+| 本地通知（`__DEV__` 测试按钮） | 通过，横幅显示标题与正文 |
+| 中继重启后自动重连 + 重新订阅 | 通过（退避后 25 秒内恢复） |
+| **后台收消息** | **失败**：App 切到后台后进程被冻结，JS 不再处理帧，因此不发通知。这就是 M4 必须做的原因 |
+
+未验证：在手机上手动输入并发送（自动化输入被中文输入法的组合态卡住，`TextInput` 拿不到内容）。
+relay 侧的发送路径由 `relay/test/relay.test.mjs` 覆盖（ack + self 回声 + 双设备广播）。
 
 ## 下一步（M4）
 

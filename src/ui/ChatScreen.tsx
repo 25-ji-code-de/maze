@@ -57,6 +57,12 @@ export function ChatScreen({
     };
   }, [settings.room]);
 
+  useEffect(() => {
+    if (!state.messages.length) return;
+    const timer = setTimeout(() => listRef.current?.scrollToEnd({ animated: false }), 60);
+    return () => clearTimeout(timer);
+  }, [state.messages.length]);
+
   const send = () => {
     const body = draft.trim();
     if (!body) return;
@@ -77,7 +83,7 @@ export function ChatScreen({
       style={styles.root}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <View style={styles.header}>
+      <View style={[styles.header, __DEV__ && styles.headerDevOffset]}>
         <View>
           <Text style={styles.room}># {settings.room}</Text>
           <Text style={styles.status}>{statusLine}</Text>
@@ -125,6 +131,7 @@ export function ChatScreen({
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#1b1726' },
+  headerDevOffset: { paddingRight: 64 },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
