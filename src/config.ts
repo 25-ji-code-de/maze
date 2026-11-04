@@ -17,6 +17,8 @@ export type Settings = {
   rooms: string[];
   /** 是否弹通知 */
   notifications: boolean;
+  /** 通知范围：全部消息，还是只有 @我 的 */
+  notifyMode: 'all' | 'mention';
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -25,6 +27,7 @@ export const DEFAULT_SETTINGS: Settings = {
   room: 'nightcord-default',
   rooms: ['nightcord-default'],
   notifications: true,
+  notifyMode: 'all',
 };
 
 /** 与 relay 的 rooms.mjs 保持一致的房间名规范化。 */

@@ -5,11 +5,12 @@ Nightcord 的第三方 Android 客户端。当前是 **v1：可收可发的最�
 
 ## 它现在能做什么
 
-- 房间列表：一次订阅多个房间，带未读角标；点进去才算已读；
+- 房间列表：一次订阅多个房间，带未读角标；被 @ 时角标变红并标 `@`；点进去才算已读；
 - 连自建中继，按 `seq` 收消息、回填历史、断线自动重连（带退避）；
 - 发消息进本地 outbox，收到中继 `ack`/回声后清除；
 - 把 SEKAI v2 富文本按其子集渲染（加粗/斜体/删除线/行内代码/mention/引用/占位符）；
-- 消息到达时发本地通知，点通知 / 深链 `nightcordapp://room/<room>` 进入对应房间。
+- 消息到达时发本地通知（可设为「全部消息」或「仅 @我」），点通知 / 深链 `nightcordapp://room/<room>` 进入对应房间；
+- 会话里 @ 到自己的消息会高亮并标 `@你`。
 
 ## 它现在**不能**做什么
 
@@ -66,6 +67,7 @@ src/net/rest.ts            历史回填与 WireMessage 类型
 src/notify/index.ts        本地通知与前台抑制
 src/sekai/tokenize.ts      从网页端 sekai-renderer.js 移植的分词器
 src/sekai/render.tsx       RN 渲染子集
+src/sekai/mention.ts       「这条在 @ 我吗」：Mention token + 纯文本 @
 src/ui/*.tsx               房间列表、会话页、设置页
 test/tokenize.test.ts      分词器单测（含与原版的差分对比）
 ```

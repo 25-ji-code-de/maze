@@ -5,6 +5,7 @@
  */
 
 import { parseAuth, type Settings } from '../config';
+import { isMentioned } from '../sekai/mention.ts';
 import {
   addOutbox,
   countUnread,
@@ -13,6 +14,7 @@ import {
   insertMessages,
   listMessages,
   listOutbox,
+  messagesSince,
   removeOutbox,
   setLastSeq,
   setReadSeq,
@@ -32,6 +34,7 @@ export class RelayClient {
   private ws: WebSocket | null = null;
   private settings: Settings | null = null;
   private rooms: string[] = [];
+  private identity = '';
   private stopped = true;
   private attempt = 0;
   private lastFrameAt = 0;
@@ -52,6 +55,7 @@ export class RelayClient {
       messages: [],
       pending: [],
       unread: {},
+      mentions: {},
     });
     void (async () => {
       await this.loadRoom(settings.room);
@@ -142,9 +146,10 @@ export class RelayClient {
     }
   }
 
-  /** 用户真正在看这个房间时清掉未读。 */
+  /** 用户真正在看这个房间时清掉未读与 @ 标记。 */
   async markRoomRead(room: string): Promise<void> {
     await this.markRead(room);
+    chatStore.setMentions(room, 0);
   }
 
   private async markRead(room: string): Promise<void> {
@@ -157,7 +162,21 @@ export class RelayClient {
   private async refreshUnread(): Promise<void> {
     for (const room of this.rooms) {
       chatStore.setUnread(room, await countUnread(room));
+      await this.refreshMentions(room);
     }
+  }
+
+  private async refreshAllMentions(): Promise<void> {
+    for (const room of this.rooms) await this.refreshMentions(room);
+  }
+
+  /** 未读里有多少条在 @ 我（够用来标角标，不必精确到永远）。 */
+  private async refreshMentions(room: string): Promise<void> {
+    if (!this.identity) return;
+    const since = await getReadSeq(room);
+    const unread = await messagesSince(room, since, 200);
+    const count = unread.filter((message) => !message.self && isMentioned(message.body, this.identity)).length;
+    chatStore.setMentions(room, count);
   }
 
   private open(): void {
@@ -220,7 +239,10 @@ export class RelayClient {
 
     switch (frame.op) {
       case 'hello': {
-        chatStore.set({ status: 'online' });
+        this.identity = typeof frame.identity === 'string' ? frame.identity : this.identity;
+        chatStore.set({ status: 'online', identity: this.identity });
+        // 身份是 hello 才拿到的，之前的未读/@ 统计跑不了，这里补一次
+        void this.refreshAllMentions();
         const since: Record<string, number> = {};
         for (const room of this.rooms) since[room] = await getLastSeq(room);
         if (this.rooms.length) this.sendFrame({ op: 'sub', rooms: this.rooms, since });
@@ -242,6 +264,7 @@ export class RelayClient {
         await setLastSeq(room, stored[stored.length - 1].seq);
         if (room === this.settings?.room) chatStore.mergeMessages(stored);
         chatStore.setUnread(room, await countUnread(room));
+        await this.refreshMentions(room);
         await this.flushOutbox(room);
         return;
       }
@@ -297,14 +320,19 @@ export class RelayClient {
 
     const isOpenRoom = message.room === settings.room;
     const isBeingRead = getViewingRoom() === message.room;
+    const mentioned = !message.self && isMentioned(message.body, this.identity);
 
     if (isOpenRoom) chatStore.mergeMessages([stored]);
 
     if (isBeingRead && isOpenRoom) {
       await setReadSeq(message.room, message.seq);
       chatStore.setUnread(message.room, 0);
+      chatStore.setMentions(message.room, 0);
     } else {
       chatStore.setUnread(message.room, await countUnread(message.room));
+      if (mentioned) {
+        chatStore.setMentions(message.room, (chatStore.getState().mentions[message.room] ?? 0) + 1);
+      }
     }
 
     if (message.cmsgId) {
@@ -312,7 +340,8 @@ export class RelayClient {
       await this.refreshPending(settings.room);
     }
 
-    if (!message.self && settings.notifications) {
+    const wanted = settings.notifyMode === 'mention' ? mentioned : true;
+    if (!message.self && settings.notifications && wanted) {
       await notifyMessage({
         room: message.room,
         seq: message.seq,

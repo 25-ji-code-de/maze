@@ -18,6 +18,7 @@ import {
 import type { Settings } from '../config';
 import { listMessages, type StoredMessage } from '../db';
 import { relayClient } from '../net/relay-ws';
+import { isMentioned } from '../sekai/mention.ts';
 import { SekaiText } from '../sekai/render';
 import { setViewingRoom } from '../notify';
 import { chatStore, type Status } from '../store';
@@ -105,12 +106,18 @@ export function ChatScreen({
         data={state.messages}
         keyExtractor={(item) => `${item.room}:${item.seq}`}
         contentContainerStyle={styles.list}
-        renderItem={({ item }) => (
-          <View style={styles.row}>
-            <Text style={[styles.sender, item.self && styles.self]}>{item.sender || '未知'}</Text>
-            <SekaiText body={item.body} style={styles.body} />
-          </View>
-        )}
+        renderItem={({ item }) => {
+          const mine = isMentioned(item.body, state.identity);
+          return (
+            <View style={[styles.row, mine && styles.rowMentioned]}>
+              <View style={styles.senderRow}>
+                <Text style={[styles.sender, item.self && styles.self]}>{item.sender || '未知'}</Text>
+                {mine ? <Text style={styles.mentionTag}>@你</Text> : null}
+              </View>
+              <SekaiText body={item.body} style={styles.body} />
+            </View>
+          );
+        }}
         onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
       />
 
@@ -154,7 +161,10 @@ const styles = StyleSheet.create({
   status: { color: '#9c93b3', fontSize: 12, marginTop: 2 },
   action: { color: '#9d7fe8', fontSize: 14 },
   list: { paddingHorizontal: 16, paddingVertical: 12, gap: 10 },
-  row: { gap: 2 },
+  row: { gap: 2, paddingVertical: 2, paddingHorizontal: 6, marginHorizontal: -6, borderRadius: 6 },
+  rowMentioned: { backgroundColor: 'rgba(124, 111, 172, 0.18)' },
+  senderRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  mentionTag: { color: '#c9a7ff', fontSize: 11, fontWeight: '700' },
   sender: { color: '#a79bbd', fontSize: 12 },
   self: { color: '#9d7fe8' },
   body: { color: '#f2edff', fontSize: 15, lineHeight: 21 },

@@ -82,13 +82,17 @@ export function RoomListScreen({
         ListEmptyComponent={<Text style={styles.empty}>还没有订阅任何房间</Text>}
         renderItem={({ item }) => {
           const unread = state.unread[item] ?? 0;
+          const mentions = state.mentions[item] ?? 0;
           return (
             <Pressable style={styles.row} onPress={() => onOpenRoom(item)}>
               <Text style={styles.roomName}># {item}</Text>
               {item === settings.room ? <Text style={styles.current}>当前</Text> : null}
               {unread > 0 ? (
-                <View style={styles.badge}>
-                  <Text style={styles.badgeText}>{unread > 99 ? '99+' : unread}</Text>
+                <View style={[styles.badge, mentions > 0 && styles.badgeMention]}>
+                  <Text style={styles.badgeText}>
+                    {mentions > 0 ? '@' : ''}
+                    {unread > 99 ? '99+' : unread}
+                  </Text>
                 </View>
               ) : null}
             </Pressable>
@@ -149,6 +153,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#7c6fac',
     alignItems: 'center',
   },
+  badgeMention: { backgroundColor: '#c0566a' },
   badgeText: { color: '#ffffff', fontSize: 11, fontWeight: '600' },
   composer: {
     flexDirection: 'row',

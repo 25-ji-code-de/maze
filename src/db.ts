@@ -163,6 +163,26 @@ export async function countUnread(room: string): Promise<number> {
   return row ? row.n : 0;
 }
 
+/** 已读游标之后的消息（供未读/@ 统计）。 */
+export async function messagesSince(room: string, seq: number, limit = 200): Promise<StoredMessage[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<MessageRow>(
+    `SELECT room, seq, ts, sender, body, self FROM messages
+      WHERE room = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
+    room,
+    seq,
+    limit,
+  );
+  return rows.map((row) => ({
+    room: row.room,
+    seq: row.seq,
+    ts: row.ts,
+    sender: row.sender,
+    body: row.body,
+    self: row.self === 1,
+  }));
+}
+
 export async function addOutbox(item: OutboxItem): Promise<void> {
   const db = await getDb();
   await db.runAsync(

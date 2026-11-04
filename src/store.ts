@@ -22,6 +22,10 @@ export type ChatState = {
   pending: OutboxItem[];
   /** room -> 未读条数 */
   unread: Record<string, number>;
+  /** room -> 未读里 @ 我的条数 */
+  mentions: Record<string, number>;
+  /** 中继身份（= 上游昵称），判断 @ 用 */
+  identity: string;
 };
 
 const initialState: ChatState = {
@@ -33,6 +37,8 @@ const initialState: ChatState = {
   messages: [],
   pending: [],
   unread: {},
+  mentions: {},
+  identity: '',
 };
 
 type Listener = () => void;
@@ -70,6 +76,13 @@ class ChatStore {
     if (count > 0) unread[room] = count;
     else delete unread[room];
     this.set({ unread });
+  }
+
+  setMentions(room: string, count: number): void {
+    const mentions = { ...this.state.mentions };
+    if (count > 0) mentions[room] = count;
+    else delete mentions[room];
+    this.set({ mentions });
   }
 
   reset(): void {

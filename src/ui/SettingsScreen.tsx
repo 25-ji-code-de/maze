@@ -96,6 +96,30 @@ export function SettingsScreen({
         />
       </View>
 
+      <View style={styles.modeRow}>
+        <Text style={styles.label}>通知范围</Text>
+        <View style={styles.modeGroup}>
+          {(
+            [
+              ['all', '全部消息'],
+              ['mention', '仅 @我'],
+            ] as const
+          ).map(([value, label]) => (
+            <Pressable
+              key={value}
+              style={[styles.modeButton, draft.notifyMode === value && styles.modeActive]}
+              onPress={() => update({ notifyMode: value })}
+            >
+              <Text
+                style={[styles.modeText, draft.notifyMode === value && styles.modeTextActive]}
+              >
+                {label}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
+
       {error ? <Text style={styles.hintBad}>{error}</Text> : null}
 
       <Pressable style={styles.save} onPress={save}>
@@ -153,6 +177,18 @@ const styles = StyleSheet.create({
   inputBad: { borderWidth: 1, borderColor: '#c0566a' },
   hint: { color: '#7c7391', fontSize: 12, lineHeight: 17 },
   hintBad: { color: '#e08a9b', fontSize: 12 },
+  modeRow: { marginTop: 12, gap: 8 },
+  modeGroup: { flexDirection: 'row', gap: 8 },
+  modeButton: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: '#241f33',
+    alignItems: 'center',
+  },
+  modeActive: { backgroundColor: '#7c6fac' },
+  modeText: { color: '#a79bbd', fontSize: 13 },
+  modeTextActive: { color: '#ffffff', fontWeight: '600' },
   switchRow: {
     flexDirection: 'row',
     alignItems: 'center',
