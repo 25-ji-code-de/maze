@@ -18,8 +18,8 @@ import {
 import type { Settings } from '../config';
 import { listMessages, type StoredMessage } from '../db';
 import { relayClient } from '../net/relay-ws';
-import { setForegroundRoom } from '../notify';
 import { SekaiText } from '../sekai/render';
+import { setViewingRoom } from '../notify';
 import { chatStore, type Status } from '../store';
 
 const STATUS_TEXT: Record<Status, string> = {
@@ -32,30 +32,34 @@ const STATUS_TEXT: Record<Status, string> = {
 
 export function ChatScreen({
   settings,
+  onBack,
   onOpenSettings,
 }: {
   settings: Settings;
+  onBack: () => void;
   onOpenSettings: () => void;
 }) {
   const state = useSyncExternalStore(chatStore.subscribe, chatStore.getState);
   const [draft, setDraft] = useState('');
   const listRef = useRef<FlatList<StoredMessage> | null>(null);
+  const room = state.activeRoom || settings.room;
 
   useEffect(() => {
-    setForegroundRoom(settings.room);
-    return () => setForegroundRoom(null);
-  }, [settings.room]);
+    setViewingRoom(room);
+    return () => setViewingRoom(null);
+  }, [room]);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const cached = await listMessages(settings.room, 200);
-      if (!cancelled) chatStore.mergeMessages(cached);
+      const cached = await listMessages(room, 200);
+      if (!cancelled && cached.length) chatStore.mergeMessages(cached);
+      if (!cancelled) await relayClient.markRoomRead(room);
     })();
     return () => {
       cancelled = true;
     };
-  }, [settings.room]);
+  }, [room]);
 
   useEffect(() => {
     if (!state.messages.length) return;
@@ -84,12 +88,15 @@ export function ChatScreen({
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <View style={[styles.header, __DEV__ && styles.headerDevOffset]}>
-        <View>
-          <Text style={styles.room}># {settings.room}</Text>
+        <View style={styles.headerLeft}>
+          <Pressable onPress={onBack} hitSlop={12}>
+            <Text style={styles.back}>‹ 房间</Text>
+          </Pressable>
+          <Text style={styles.room}># {room}</Text>
           <Text style={styles.status}>{statusLine}</Text>
         </View>
         <Pressable onPress={onOpenSettings} hitSlop={12}>
-          <Text style={styles.settings}>设置</Text>
+          <Text style={styles.action}>设置</Text>
         </Pressable>
       </View>
 
@@ -141,9 +148,11 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#2c2540',
   },
+  headerLeft: { flex: 1 },
+  back: { color: '#9d7fe8', fontSize: 13, marginBottom: 4 },
   room: { color: '#f2edff', fontSize: 16, fontWeight: '600' },
   status: { color: '#9c93b3', fontSize: 12, marginTop: 2 },
-  settings: { color: '#9d7fe8', fontSize: 14 },
+  action: { color: '#9d7fe8', fontSize: 14 },
   list: { paddingHorizontal: 16, paddingVertical: 12, gap: 10 },
   row: { gap: 2 },
   sender: { color: '#a79bbd', fontSize: 12 },

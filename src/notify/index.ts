@@ -9,7 +9,8 @@ import { Platform } from 'react-native';
 import { toPlainText } from '../sekai/tokenize';
 
 let appActive = false;
-let foregroundRoom: string | null = null;
+/** 会话页正在显示的房间；null 表示用户停在房间列表或别处。 */
+let viewingRoom: string | null = null;
 
 /**
  * 这里一律允许展示：是否该打扰用户已经由 notifyMessage 按
@@ -28,8 +29,12 @@ export function setAppActive(active: boolean): void {
   appActive = active;
 }
 
-export function setForegroundRoom(room: string | null): void {
-  foregroundRoom = room;
+export function setViewingRoom(room: string | null): void {
+  viewingRoom = room;
+}
+
+export function getViewingRoom(): string | null {
+  return viewingRoom;
 }
 
 export async function ensureNotificationPermission(): Promise<boolean> {
@@ -65,7 +70,8 @@ export type NotifyInput = {
  * 常驻前台服务（M4）落地后，通知改由原生层直接发。
  */
 export async function notifyMessage({ room, seq, sender, body }: NotifyInput): Promise<void> {
-  if (appActive && foregroundRoom === room) return;
+  // 只有"App 在前台且正看着这个房间"才不打扰；停在房间列表时也要通知
+  if (appActive && viewingRoom === room) return;
   try {
     await Notifications.scheduleNotificationAsync({
       content: {

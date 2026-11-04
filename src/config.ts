@@ -11,8 +11,10 @@ export type Settings = {
   relayUrl: string;
   /** `<deviceId>:<token>`，由 relay 的 scripts/register.mjs 生成 */
   auth: string;
-  /** 房间名；私聊房是 64 位 hex */
+  /** 当前打开的房间；私聊房是 64 位 hex */
   room: string;
+  /** 订阅的全部房间；至少包含 room */
+  rooms: string[];
   /** 是否弹通知 */
   notifications: boolean;
 };
@@ -21,6 +23,7 @@ export const DEFAULT_SETTINGS: Settings = {
   relayUrl: '',
   auth: '',
   room: 'nightcord-default',
+  rooms: ['nightcord-default'],
   notifications: true,
 };
 
@@ -44,7 +47,12 @@ export async function loadSettings(): Promise<Settings> {
   if (!raw) return DEFAULT_SETTINGS;
   try {
     const parsed = JSON.parse(raw) as Partial<Settings>;
-    return { ...DEFAULT_SETTINGS, ...parsed };
+    const merged = { ...DEFAULT_SETTINGS, ...parsed };
+    // 旧版本只存了单个 room，这里补齐 rooms 并保证自洽
+    const rooms = Array.isArray(parsed.rooms) && parsed.rooms.length ? parsed.rooms : [merged.room];
+    const normalized = Array.from(new Set(rooms.map(normalizeRoom).filter(Boolean)));
+    if (!normalized.includes(merged.room)) normalized.unshift(merged.room);
+    return { ...merged, rooms: normalized };
   } catch {
     return DEFAULT_SETTINGS;
   }

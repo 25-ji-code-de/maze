@@ -7,16 +7,20 @@
 import { parseAuth, type Settings } from '../config';
 import {
   addOutbox,
+  countUnread,
   getLastSeq,
+  getReadSeq,
   insertMessages,
+  listMessages,
   listOutbox,
   removeOutbox,
   setLastSeq,
+  setReadSeq,
   type StoredMessage,
 } from '../db';
-import { notifyMessage } from '../notify';
+import { getViewingRoom, notifyMessage } from '../notify';
 import { chatStore } from '../store';
-import type { MessagePayload, RelayFrame, WireMessage } from './rest';
+import { subscribeRoom, type MessagePayload, type RelayFrame, type WireMessage } from './rest';
 
 const HEARTBEAT_MS = 25_000;
 const RECONNECT_MIN_MS = 1_000;
@@ -27,19 +31,32 @@ const SILENCE_LIMIT_MS = 75_000;
 export class RelayClient {
   private ws: WebSocket | null = null;
   private settings: Settings | null = null;
+  private rooms: string[] = [];
   private stopped = true;
   private attempt = 0;
   private lastFrameAt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
-  /** 用新设置连接；会先断开旧连接。 */
+  /** 建立连接并订阅 settings.rooms；当前打开的是 settings.room。 */
   connect(settings: Settings): void {
     this.disconnect();
     this.settings = settings;
+    this.rooms = [...settings.rooms];
     this.stopped = false;
     this.attempt = 0;
-    chatStore.set({ room: settings.room, messages: [], pending: [] });
+
+    chatStore.set({
+      rooms: this.rooms,
+      activeRoom: settings.room,
+      messages: [],
+      pending: [],
+      unread: {},
+    });
+    void (async () => {
+      await this.loadRoom(settings.room);
+      await this.refreshUnread();
+    })();
     this.open();
   }
 
@@ -64,22 +81,84 @@ export class RelayClient {
     }
   }
 
+  /** 切到某个已订阅的房间：只换视图，不动连接。 */
+  async switchRoom(room: string): Promise<void> {
+    const settings = this.settings;
+    if (!settings) return;
+    this.settings = { ...settings, room };
+    chatStore.set({ activeRoom: room, messages: [], pending: [] });
+    await this.loadRoom(room);
+    await this.markRead(room);
+    await this.refreshPending(room);
+  }
+
+  /** 加入一个新房：先让中继订阅，再在已有连接上补订阅。 */
+  async addRoom(room: string): Promise<void> {
+    const settings = this.settings;
+    if (!settings) return;
+    if (this.rooms.includes(room)) {
+      await this.switchRoom(room);
+      return;
+    }
+    try {
+      await subscribeRoom(settings, room);
+    } catch (error) {
+      chatStore.set({ detail: `加入 ${room} 失败：${String(error)}` });
+      return;
+    }
+    this.rooms = [...this.rooms, room];
+    this.settings = { ...this.settings, rooms: this.rooms } as Settings;
+    chatStore.set({ rooms: this.rooms });
+    const since = await getLastSeq(room);
+    this.sendFrame({ op: 'sub', rooms: [room], since: { [room]: since } });
+    await this.switchRoom(room);
+  }
+
   async send(body: string): Promise<void> {
     const settings = this.settings;
+    const room = settings?.room;
     const trimmed = body.trim();
-    if (!settings || !trimmed) return;
+    if (!settings || !room || !trimmed) return;
 
     const cmsgId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    const item = { cmsgId, room: settings.room, body: trimmed, createdAt: Date.now() };
+    const item = { cmsgId, room, body: trimmed, createdAt: Date.now() };
     await addOutbox(item);
-    await this.refreshPending(settings.room);
+    await this.refreshPending(room);
 
-    if (!this.sendFrame({ op: 'send', cmsgId, room: settings.room, body: trimmed })) {
-      await this.flushOutbox();
+    if (!this.sendFrame({ op: 'send', cmsgId, room, body: trimmed })) {
+      await this.flushOutbox(room);
     }
   }
 
   // --- 内部 ---------------------------------------------------------------
+
+  private async loadRoom(room: string): Promise<void> {
+    const cached = await listMessages(room, 200);
+    if (cached.length) chatStore.mergeMessages(cached);
+    // 首次打开这个房间（或老版本没有已读游标）时，把现有历史当作已读，
+    // 否则一装上新版本就会显示 99+ 的假未读。
+    if ((await getReadSeq(room)) === 0 && cached.length) {
+      await setReadSeq(room, cached[cached.length - 1].seq);
+    }
+  }
+
+  /** 用户真正在看这个房间时清掉未读。 */
+  async markRoomRead(room: string): Promise<void> {
+    await this.markRead(room);
+  }
+
+  private async markRead(room: string): Promise<void> {
+    const messages = chatStore.getState().messages;
+    const last = messages.length ? messages[messages.length - 1].seq : await getLastSeq(room);
+    if (last > 0) await setReadSeq(room, last);
+    chatStore.setUnread(room, 0);
+  }
+
+  private async refreshUnread(): Promise<void> {
+    for (const room of this.rooms) {
+      chatStore.setUnread(room, await countUnread(room));
+    }
+  }
 
   private open(): void {
     const settings = this.settings;
@@ -138,18 +217,19 @@ export class RelayClient {
   private async handleFrame(frame: RelayFrame): Promise<void> {
     const settings = this.settings;
     if (!settings) return;
-    const room = settings.room;
 
     switch (frame.op) {
       case 'hello': {
         chatStore.set({ status: 'online' });
-        const since = await getLastSeq(room);
-        this.sendFrame({ op: 'sub', rooms: [room], since: { [room]: since } });
+        const since: Record<string, number> = {};
+        for (const room of this.rooms) since[room] = await getLastSeq(room);
+        if (this.rooms.length) this.sendFrame({ op: 'sub', rooms: this.rooms, since });
         return;
       }
       case 'history': {
+        const room = String(frame.room ?? '');
         const messages = (frame.messages as WireMessage[] | undefined) ?? [];
-        if (!messages.length) return;
+        if (!room || !messages.length) return;
         const stored: StoredMessage[] = messages.map((message) => ({
           room,
           seq: message.seq,
@@ -159,21 +239,27 @@ export class RelayClient {
           self: false,
         }));
         await insertMessages(room, stored);
-        chatStore.mergeMessages(stored);
         await setLastSeq(room, stored[stored.length - 1].seq);
-        await this.flushOutbox();
+        if (room === this.settings?.room) chatStore.mergeMessages(stored);
+        chatStore.setUnread(room, await countUnread(room));
+        await this.flushOutbox(room);
         return;
       }
-      case 'subscribed':
+      case 'subscribed': {
+        const room = this.settings?.room;
+        if (!room) return;
         await this.refreshPending(room);
-        await this.flushOutbox();
+        await this.flushOutbox(room);
         return;
-      case 'ack':
-        if (typeof frame.cmsgId === 'string') {
+      }
+      case 'ack': {
+        const room = this.settings?.room;
+        if (typeof frame.cmsgId === 'string' && room) {
           await removeOutbox(frame.cmsgId);
           await this.refreshPending(room);
         }
         return;
+      }
       case 'msg':
         await this.handleMessage(frame as unknown as MessagePayload);
         return;
@@ -207,12 +293,23 @@ export class RelayClient {
       self: !!message.self,
     };
     await insertMessages(message.room, [stored]);
-    chatStore.mergeMessages([stored]);
     await setLastSeq(message.room, message.seq);
+
+    const isOpenRoom = message.room === settings.room;
+    const isBeingRead = getViewingRoom() === message.room;
+
+    if (isOpenRoom) chatStore.mergeMessages([stored]);
+
+    if (isBeingRead && isOpenRoom) {
+      await setReadSeq(message.room, message.seq);
+      chatStore.setUnread(message.room, 0);
+    } else {
+      chatStore.setUnread(message.room, await countUnread(message.room));
+    }
 
     if (message.cmsgId) {
       await removeOutbox(message.cmsgId);
-      await this.refreshPending(message.room);
+      await this.refreshPending(settings.room);
     }
 
     if (!message.self && settings.notifications) {
@@ -225,14 +322,12 @@ export class RelayClient {
     }
   }
 
-  private async flushOutbox(): Promise<void> {
-    const settings = this.settings;
-    if (!settings) return;
-    const pending = await listOutbox(settings.room);
+  private async flushOutbox(room: string): Promise<void> {
+    const pending = await listOutbox(room);
     for (const item of pending) {
-      this.sendFrame({ op: 'send', cmsgId: item.cmsgId, room: settings.room, body: item.body });
+      this.sendFrame({ op: 'send', cmsgId: item.cmsgId, room, body: item.body });
     }
-    await this.refreshPending(settings.room);
+    await this.refreshPending(room);
   }
 
   private async refreshPending(room: string): Promise<void> {
@@ -254,7 +349,6 @@ export class RelayClient {
     this.heartbeatTimer = setInterval(() => {
       if (this.ws !== ws) return;
       if (Date.now() - this.lastFrameAt > SILENCE_LIMIT_MS) {
-        // 静默过久：主动重连，而不是等系统 TCP 超时
         try {
           ws.close();
         } catch {

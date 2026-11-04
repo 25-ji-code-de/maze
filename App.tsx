@@ -7,17 +7,18 @@
 import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Linking, StyleSheet, Text } from 'react-native';
+import { AppState, BackHandler, Linking, StyleSheet, Text } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { type Settings, isConfigured, loadSettings, normalizeRoom, saveSettings } from './src/config';
 import { relayClient } from './src/net/relay-ws';
 import { ensureNotificationPermission, setAppActive } from './src/notify';
 import { ChatScreen } from './src/ui/ChatScreen';
+import { RoomListScreen } from './src/ui/RoomListScreen';
 import { SettingsScreen } from './src/ui/SettingsScreen';
 
 /**
  * 支持两条深链：
- *   nightcordapp://room/<room>                       —— 切房间（通知点开也用它）
+ *   nightcordapp://room/<room>                       —— 打开（必要时加入）房间
  *   nightcordapp://setup?relay=&auth=&room=          —— 一次性写入设置
  *
  * Expo Go 里没有自定义 scheme，同一路径写成 `exp://<host>/--/setup?...` 即可。
@@ -45,8 +46,7 @@ function parseDeepLink(url: string | null | undefined): DeepLink {
   const normalized = url.replace(/^exp:\/\/[^/]+\/--\//, 'nightcordapp://');
   if (!normalized.startsWith('nightcordapp://')) return {};
   const [pathPart, queryPart = ''] = normalized.slice('nightcordapp://'.length).split('?');
-  const segments = pathPart.split('/').filter(Boolean);
-  const [head, ...rest] = segments;
+  const [head, ...rest] = pathPart.split('/').filter(Boolean);
 
   if (head === 'room' && rest[0]) return { room: normalizeRoom(rest[0]) };
   if (head === 'setup') {
@@ -62,38 +62,66 @@ function parseDeepLink(url: string | null | undefined): DeepLink {
   return {};
 }
 
+type Screen = 'list' | 'chat' | 'settings';
+
 export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [editing, setEditing] = useState(false);
+  const [screen, setScreen] = useState<Screen>('list');
   const settingsRef = useRef<Settings | null>(null);
 
   useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
 
-  const applySetup = useCallback(async (setup: NonNullable<DeepLink['setup']>) => {
-    const current = settingsRef.current;
-    if (!current) return;
-    const next: Settings = {
-      ...current,
-      relayUrl: setup.relayUrl ?? current.relayUrl,
-      auth: setup.auth ?? current.auth,
-      room: setup.room ?? current.room,
-    };
+  const persist = useCallback(async (next: Settings) => {
     setSettings(next);
     await saveSettings(next);
-    relayClient.connect(next);
-    setEditing(false);
   }, []);
 
-  const switchRoom = useCallback((room: string) => {
-    const current = settingsRef.current;
-    if (!current || current.room === room) return;
-    const next: Settings = { ...current, room };
-    setSettings(next);
-    void saveSettings(next);
-    relayClient.connect(next);
-  }, []);
+  /** 打开房间；未订阅时先让中继订阅（relayClient.addRoom 幂等）。 */
+  const openRoom = useCallback(
+    async (room: string) => {
+      const current = settingsRef.current;
+      if (!current) return;
+      const rooms = current.rooms.includes(room) ? current.rooms : [...current.rooms, room];
+      await persist({ ...current, room, rooms });
+      await relayClient.addRoom(room);
+      setScreen('chat');
+    },
+    [persist],
+  );
+
+  const applySetup = useCallback(
+    async (setup: NonNullable<DeepLink['setup']>) => {
+      const current = settingsRef.current;
+      if (!current) return;
+      const room = setup.room ?? current.room;
+      const rooms = current.rooms.includes(room) ? current.rooms : [...current.rooms, room];
+      const next: Settings = {
+        ...current,
+        relayUrl: setup.relayUrl ?? current.relayUrl,
+        auth: setup.auth ?? current.auth,
+        room,
+        rooms,
+      };
+      await persist(next);
+      relayClient.connect(next);
+      setScreen('list');
+    },
+    [persist],
+  );
+
+  const applyRooms = useCallback(
+    (rooms: string[]) => {
+      const current = settingsRef.current;
+      if (!current) return;
+      const next = { ...current, rooms };
+      settingsRef.current = next;
+      setSettings(next);
+      void saveSettings(next);
+    },
+    [],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -119,21 +147,32 @@ export default function App() {
   useEffect(() => {
     const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
       const data = response.notification.request.content.data as { room?: string } | null;
-      if (data && typeof data.room === 'string') switchRoom(normalizeRoom(data.room));
+      if (data && typeof data.room === 'string') void openRoom(normalizeRoom(data.room));
     });
     return () => subscription.remove();
-  }, [switchRoom]);
+  }, [openRoom]);
+
+  // 硬件返回键：从会话／设置回房间列表，而不是直接退出
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (screen === 'chat' || screen === 'settings') {
+        setScreen('list');
+        return true;
+      }
+      return false;
+    });
+    return () => subscription.remove();
+  }, [screen]);
 
   const initialLinkHandled = useRef(false);
 
   useEffect(() => {
-    // 必须等设置就位，否则 setup 深链会因为 settingsRef 为空而丢掉
     if (!settings) return;
 
     const handle = (url: string | null | undefined) => {
       const link = parseDeepLink(url);
       if (link.setup) void applySetup(link.setup);
-      else if (link.room) switchRoom(link.room);
+      else if (link.room) void openRoom(link.room);
     };
 
     if (!initialLinkHandled.current) {
@@ -142,7 +181,7 @@ export default function App() {
     }
     const subscription = Linking.addEventListener('url', (event) => handle(event.url));
     return () => subscription.remove();
-  }, [settings, applySetup, switchRoom]);
+  }, [settings, applySetup, openRoom]);
 
   if (!settings) {
     return (
@@ -161,16 +200,27 @@ export default function App() {
     <SafeAreaProvider>
       <SafeAreaView style={styles.root}>
         <StatusBar style="light" />
-        {!configured || editing ? (
+        {!configured || screen === 'settings' ? (
           <SettingsScreen
             settings={settings}
             onDone={(next) => {
               setSettings(next);
-              setEditing(false);
+              setScreen('list');
             }}
           />
+        ) : screen === 'chat' ? (
+          <ChatScreen
+            settings={settings}
+            onBack={() => setScreen('list')}
+            onOpenSettings={() => setScreen('settings')}
+          />
         ) : (
-          <ChatScreen settings={settings} onOpenSettings={() => setEditing(true)} />
+          <RoomListScreen
+            settings={settings}
+            onOpenRoom={(room) => void openRoom(room)}
+            onOpenSettings={() => setScreen('settings')}
+            onJoined={applyRooms}
+          />
         )}
       </SafeAreaView>
     </SafeAreaProvider>

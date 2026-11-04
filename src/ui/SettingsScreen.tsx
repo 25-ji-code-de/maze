@@ -23,7 +23,9 @@ export function SettingsScreen({
   const update = (patch: Partial<Settings>) => setDraft((prev) => ({ ...prev, ...patch }));
 
   const save = async () => {
-    const next: Settings = { ...draft, room: normalizeRoom(draft.room) };
+    const room = normalizeRoom(draft.room);
+    const rooms = draft.rooms.includes(room) ? draft.rooms : [...draft.rooms, room];
+    const next: Settings = { ...draft, room, rooms };
     if (!isConfigured(next)) {
       setError('中继地址要以 ws:// 或 wss:// 开头，设备凭据形如 deviceId:token');
       return;
@@ -72,7 +74,7 @@ export function SettingsScreen({
         <Text style={styles.hintBad}>凭据要包含一个冒号：deviceId:token</Text>
       ) : null}
 
-      <Text style={styles.label}>房间</Text>
+      <Text style={styles.label}>默认房间</Text>
       <TextInput
         style={styles.input}
         value={draft.room}

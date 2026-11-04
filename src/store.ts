@@ -12,27 +12,31 @@ export type UpstreamState = 'up' | 'down' | 'unknown';
 export type ChatState = {
   status: Status;
   detail: string;
-  room: string;
+  upstream: UpstreamState;
+  /** 已订阅的房间，顺序即展示顺序 */
+  rooms: string[];
+  /** 当前打开的房间；空串表示停在房间列表 */
+  activeRoom: string;
+  /** 仅保存当前房间的消息；其它房间在打开时从 SQLite 读 */
   messages: StoredMessage[];
   pending: OutboxItem[];
-  upstream: UpstreamState;
+  /** room -> 未读条数 */
+  unread: Record<string, number>;
 };
 
 const initialState: ChatState = {
   status: 'idle',
   detail: '',
-  room: '',
+  upstream: 'unknown',
+  rooms: [],
+  activeRoom: '',
   messages: [],
   pending: [],
-  upstream: 'unknown',
+  unread: {},
 };
 
 type Listener = () => void;
 
-/**
- * 极简外部 store：只用 useStateExternalStore 需要的两个函数，
- * 不引入状态管理库。
- */
 class ChatStore {
   private state: ChatState = initialState;
   private listeners = new Set<Listener>();
@@ -51,7 +55,7 @@ class ChatStore {
     for (const listener of this.listeners) listener();
   }
 
-  /** 按 seq 去重合并，保持升序。 */
+  /** 按 seq 去重合并当前房间的消息，保持升序。 */
   mergeMessages(incoming: StoredMessage[]): void {
     if (!incoming.length) return;
     const bySeq = new Map<number, StoredMessage>();
@@ -59,6 +63,13 @@ class ChatStore {
     for (const message of incoming) bySeq.set(message.seq, message);
     const messages = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
     this.set({ messages: messages.slice(-500) });
+  }
+
+  setUnread(room: string, count: number): void {
+    const unread = { ...this.state.unread };
+    if (count > 0) unread[room] = count;
+    else delete unread[room];
+    this.set({ unread });
   }
 
   reset(): void {

@@ -142,6 +142,27 @@ export async function setLastSeq(room: string, seq: number): Promise<void> {
   await setKey(`seq:${room}`, String(seq));
 }
 
+export async function getReadSeq(room: string): Promise<number> {
+  const value = await getKey(`read:${room}`);
+  return value ? Number(value) : 0;
+}
+
+export async function setReadSeq(room: string, seq: number): Promise<void> {
+  await setKey(`read:${room}`, String(seq));
+}
+
+/** 未读 = seq 大于已读游标的条数。 */
+export async function countUnread(room: string): Promise<number> {
+  const readSeq = await getReadSeq(room);
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ n: number }>(
+    'SELECT COUNT(*) AS n FROM messages WHERE room = ? AND seq > ?',
+    room,
+    readSeq,
+  );
+  return row ? row.n : 0;
+}
+
 export async function addOutbox(item: OutboxItem): Promise<void> {
   const db = await getDb();
   await db.runAsync(

@@ -5,6 +5,7 @@ Nightcord 的第三方 Android 客户端。当前是 **v1：可收可发的最�
 
 ## 它现在能做什么
 
+- 房间列表：一次订阅多个房间，带未读角标；点进去才算已读；
 - 连自建中继，按 `seq` 收消息、回填历史、断线自动重连（带退避）；
 - 发消息进本地 outbox，收到中继 `ack`/回声后清除；
 - 把 SEKAI v2 富文本按其子集渲染（加粗/斜体/删除线/行内代码/mention/引用/占位符）；
@@ -65,7 +66,7 @@ src/net/rest.ts            历史回填与 WireMessage 类型
 src/notify/index.ts        本地通知与前台抑制
 src/sekai/tokenize.ts      从网页端 sekai-renderer.js 移植的分词器
 src/sekai/render.tsx       RN 渲染子集
-src/ui/*.tsx               会话页与设置页
+src/ui/*.tsx               房间列表、会话页、设置页
 test/tokenize.test.ts      分词器单测（含与原版的差分对比）
 ```
 
