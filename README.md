@@ -98,7 +98,12 @@ npx expo export --platform android --output-dir /tmp/nc-export   # 打包验证
 | 上游实时消息（从电脑以另一台设备发送） | 通过，3 秒内出现在列表 |
 | 本地通知（`__DEV__` 测试按钮） | 通过，横幅显示标题与正文 |
 | 中继重启后自动重连 + 重新订阅 | 通过（退避后 25 秒内恢复） |
-| **后台收消息** | **失败**：App 切到后台后进程被冻结，JS 不再处理帧，因此不发通知。这就是 M4 必须做的原因 |
+| 后台收消息（Expo Go） | 失败：进程被冻结，JS 不处理帧 → 无通知。这是 M4 存在的理由 |
+| **后台收消息（dev build + 原生服务）** | **通过**：App 退到后台、屏幕熄灭时，原生服务自己收到并弹出通知（`channel=relay_messages`，标题=发送者） |
+| **锁屏时收通知** | **通过**：`KEYCODE_SLEEP` 后从外部身份发消息，通知照常产生 |
+| **点通知回房间** | **通过**：`nightcordapp://room/<room>?seq=<n>` 直接进 `nightcord-test` 并滚到底，@ 到的消息带 `@你` 高亮 |
+| 前台服务常驻通知 | 通过：`isForeground=true`, `foregroundId=1001`, `foregroundServiceType=dataSync` |
+| 中继重启后自动重连（原生） | 通过：服务指数退避重连并重新 `sub` |
 
 未验证：在手机上手动输入并发送（自动化输入被中文输入法的组合态卡住，`TextInput` 拿不到内容）。
 relay 侧的发送路径由 `relay/test/relay.test.mjs` 覆盖（ack + self 回声 + 双设备广播）。
