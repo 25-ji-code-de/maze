@@ -49,8 +49,6 @@ export async function ensureNotificationPermission(): Promise<boolean> {
       await Notifications.setNotificationChannelAsync('default', {
         name: '消息',
         importance: Notifications.AndroidImportance.HIGH,
-        sound: 'default',
-        enableVibrate: true,
       });
     } catch {
       /* 忽略：没有渠道就用系统默认 */

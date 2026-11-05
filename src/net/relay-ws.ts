@@ -98,7 +98,7 @@ export class RelayClient {
     const settings = this.settings;
     if (!settings) return;
     this.settings = { ...settings, room };
-    chatStore.set({ activeRoom: room, messages: [], pending: [] });
+    chatStore.set({ activeRoom: room, messages: [], pending: [], detail: '' });
     await this.loadRoom(room);
     await this.markRead(room);
     await this.refreshPending(room);
@@ -275,7 +275,7 @@ export class RelayClient {
     switch (frame.op) {
       case 'hello': {
         this.identity = typeof frame.identity === 'string' ? frame.identity : this.identity;
-        chatStore.set({ status: 'online', identity: this.identity });
+        chatStore.set({ status: 'online', identity: this.identity, detail: '' });
         // 身份是 hello 才拿到的，之前的未读/@ 统计跑不了，这里补一次
         void this.refreshAllMentions();
         if (this.useNative) return; // 原生服务已经发过 sub，重复订阅会拿到重复历史
@@ -298,6 +298,10 @@ export class RelayClient {
         }));
         await insertMessages(room, stored);
         await setLastSeq(room, stored[stored.length - 1].seq);
+        // 全新安装/首次同步这个房间时，补进来的历史不该算未读
+        if ((await getReadSeq(room)) === 0) {
+          await setReadSeq(room, stored[stored.length - 1].seq);
+        }
         if (room === this.settings?.room) chatStore.mergeMessages(stored);
         chatStore.setUnread(room, await countUnread(room));
         await this.refreshMentions(room);
