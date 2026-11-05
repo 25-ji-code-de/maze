@@ -10,6 +10,10 @@
 #   ./scripts/android.sh build      # 只打 debug APK
 #   ./scripts/android.sh install    # 只安装到已连接设备
 #
+# 默认只打 arm64-v8a（真机就是它），APK 从 153MB 掉到 ~55MB。
+# 要打全架构（比如给模拟器用）：
+#   ANDROID_ALL_ABIS=1 ./scripts/android.sh build
+#
 # 依赖解析走不通时（Maven Central / dl.google.com 在这个网络下时通时断），
 # build/install 子命令会自动挂上 scripts/gradle-mirrors.gradle。
 
@@ -32,18 +36,24 @@ export JAVA_HOME="$JDK"
 export ANDROID_HOME="$SDK"
 export ANDROID_SDK_ROOT="$SDK"
 
+# 真机只用 arm64；debug 包默认会把 4 个 ABI 全塞进去，多出 ~95MB
+GRADLE_ARGS=()
+if [[ "${ANDROID_ALL_ABIS:-0}" != "1" ]]; then
+  GRADLE_ARGS+=("-PreactNativeArchitectures=arm64-v8a")
+fi
+
 cd "$ROOT"
 
 case "${1:-run}" in
   build)
     shift
     cd android
-    exec ./gradlew :app:assembleDebug -I ../scripts/gradle-mirrors.gradle "$@"
+    exec ./gradlew :app:assembleDebug -I ../scripts/gradle-mirrors.gradle "${GRADLE_ARGS[@]}" "$@"
     ;;
   install)
     shift
     cd android
-    exec ./gradlew :app:installDebug -I ../scripts/gradle-mirrors.gradle "$@"
+    exec ./gradlew :app:installDebug -I ../scripts/gradle-mirrors.gradle "${GRADLE_ARGS[@]}" "$@"
     ;;
   run | *)
     exec npx expo run:android "$@"

@@ -120,7 +120,10 @@ relay 侧的发送路径由 `relay/test/relay.test.mjs` 覆盖（ack + self 回�
 
 脚本会固定 `JAVA_HOME`/`ANDROID_HOME`——本机默认 JDK 是 27，Gradle 会直接拒绝运行。
 
-**首次构建实测**：7 分钟，APK 149MB；磁盘占用 NDK 2.0G + `~/.gradle` 4.1G + 构建产物 1.4G。
+**首次构建实测**：7 分钟；磁盘占用 NDK 2.0G + `~/.gradle` 4.1G + 构建产物 1.4G。
+
+默认只打 **arm64-v8a**（真机就是它），debug APK **49MB**；打全架构是 153MB，
+其中 ~104MB 是手机的 x86 模拟器库。需要全架构时 `ANDROID_ALL_ABIS=1 ./scripts/android.sh build`。
 
 ### 这个网络环境下的坑
 
