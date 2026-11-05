@@ -1,0 +1,42 @@
+/*
+ * Nightcord Relay - 第三方客户端（Expo）
+ * Copyright (C) 2026 The 25-ji-code-de Team
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Gradle 镜像初始化脚本。
+ *
+ * 为什么需要：这台机器直连 Maven Central / dl.google.com 时通时断
+ * （"Remote host terminated the handshake"），而 GitHub 是被墙的。
+ * 阿里云镜像覆盖 central / google / plugin-portal，命中率高得多。
+ *
+ * 用法（不改变项目自身的仓库声明）：
+ *   cd mobile/android
+ *   ./gradlew :app:assembleDebug -I ../scripts/gradle-mirrors.gradle
+ *
+ * 或者直接用 scripts/android.sh，它已经带上了。
+ */
+
+def ALIYUN = [
+  google: 'https://maven.aliyun.com/repository/google',
+  central: 'https://maven.aliyun.com/repository/public',
+  plugin: 'https://maven.aliyun.com/repository/gradle-plugin',
+]
+
+settingsEvaluated { settings ->
+  settings.pluginManagement.repositories {
+    maven { url ALIYUN.plugin }
+    maven { url ALIYUN.central }
+    maven { url ALIYUN.google }
+  }
+}
+
+allprojects { project ->
+  project.buildscript.repositories {
+    maven { url ALIYUN.central }
+    maven { url ALIYUN.google }
+  }
+  project.repositories {
+    maven { url ALIYUN.central }
+    maven { url ALIYUN.google }
+  }
+}

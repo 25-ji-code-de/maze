@@ -103,14 +103,33 @@ npx expo export --platform android --output-dir /tmp/nc-export   # 打包验证
 未验证：在手机上手动输入并发送（自动化输入被中文输入法的组合态卡住，`TextInput` 拿不到内容）。
 relay 侧的发送路径由 `relay/test/relay.test.mjs` 覆盖（ack + self 回声 + 双设备广播）。
 
-## 下一步（M4）
+## 本地构建（M4 前置已就绪）
 
-1. 装 JDK 17/21（本机现在只有 JDK 27，Gradle 大概率不认）；
-2. `ANDROID_HOME` 指向 `~/Android/Sdk`（现在指向 `/opt/android-sdk`，那里没有 platforms）；
-3. `npx expo prebuild` 生成 `android/`；
-4. 在 `modules/relay-service/` 写 Kotlin Expo Module：`FOREGROUND_SERVICE_TYPE_DATA_SYNC`
+环境已在本机配好：**JDK 17**（`/usr/lib/jvm/java-17-openjdk`）、**Android SDK**（`~/Android/Sdk`，platform 34/36.1）、**NDK 27.1.12297006**、**Gradle 9.4.1**。
+
+```bash
+./scripts/android.sh          # = npx expo run:android（Metro + 安装 + 启动）
+./scripts/android.sh build    # 只打 debug APK（android/app/build/outputs/apk/debug/）
+./scripts/android.sh install  # 只安装到已连接设备
+```
+
+脚本会固定 `JAVA_HOME`/`ANDROID_HOME`——本机默认 JDK 是 27，Gradle 会直接拒绝运行。
+
+**首次构建实测**：7 分钟，APK 149MB；磁盘占用 NDK 2.0G + `~/.gradle` 4.1G + 构建产物 1.4G。
+
+### 这个网络环境下的坑
+
+- **GitHub 不可达**，而 Gradle 分发包的下载会 307 重定向到 GitHub。已经手工把 `gradle-9.4.1-bin.zip` 从腾讯云镜像灌进 `~/.gradle/wrapper/dists/`，换机器时要么挂代理，要么照做。
+- **Maven Central / dl.google.com 时通时断**（`Remote host terminated the handshake`）。`scripts/android.sh build|install` 会挂上 `scripts/gradle-mirrors.gradle` 走阿里云镜像；也可以给 Gradle 传代理：
+  `GRADLE_OPTS="-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=10808 -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=10808"`。
+- **NDK 是硬需求**：`newArchEnabled=false` 也照样要，配置阶段就会报 `[CXX1101]`。
+
+## 下一步（M4 剩余部分）
+
+1. 在 `modules/relay-service/` 写 Kotlin Expo Module：`FOREGROUND_SERVICE_TYPE_DATA_SYNC`
    前台服务 + OkHttp WebSocket + 原生层发通知 + 开机自启；
-5. 用电量优化白名单引导页替换掉「通知只在 App 存活时可靠」这段说明。
+2. 用电量优化白名单引导页替换掉「通知只在 App 存活时可靠」这段说明；
+3. 插上手机跑 `./scripts/android.sh`，验证锁屏 10 分钟仍能收到通知。
 
 ## 许可
 
