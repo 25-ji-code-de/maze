@@ -1,0 +1,7 @@
+{
+  "name": "relay-service",
+  "version": "0.1.0",
+  "description": "Nightcord 前台服务：常驻中继连接与原生通知",
+  "main": "index.ts",
+  "license": "AGPL-3.0-only"
+}

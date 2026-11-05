@@ -1,7 +1,9 @@
 node_modules/
 .expo/
 dist/
-android/
-ios/
+# 只忽略 prebuild 生成的根级原生工程；modules/*/android 是模块源码，必须入库
+/android/
+/ios/
+modules/*/android/build/
 *.log
 .env

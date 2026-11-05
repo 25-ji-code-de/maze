@@ -6,6 +6,7 @@
 
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
+import * as nativeRelay from '../../modules/relay-service';
 import { toPlainText } from '../sekai/tokenize';
 
 let appActive = false;
@@ -27,10 +28,13 @@ Notifications.setNotificationHandler({
 
 export function setAppActive(active: boolean): void {
   appActive = active;
+  // 原生服务在后台自己发通知，必须知道 App 是否在前台
+  nativeRelay.updateViewing(active, viewingRoom);
 }
 
 export function setViewingRoom(room: string | null): void {
   viewingRoom = room;
+  nativeRelay.updateViewing(appActive, room);
 }
 
 export function getViewingRoom(): string | null {
@@ -70,7 +74,9 @@ export type NotifyInput = {
  * 常驻前台服务（M4）落地后，通知改由原生层直接发。
  */
 export async function notifyMessage({ room, seq, sender, body }: NotifyInput): Promise<void> {
-  // 只有"App 在前台且正看着这个房间"才不打扰；停在房间列表时也要通知
+  // 只有"App 在前台且正看着这个房间"才不打扰；停在房间列表时也要通知。
+  // 原生服务活着时通知由它发，这里跳过，避免一条消息弹两次。
+  if (nativeRelay.isRunning()) return;
   if (appActive && viewingRoom === room) return;
   try {
     await Notifications.scheduleNotificationAsync({

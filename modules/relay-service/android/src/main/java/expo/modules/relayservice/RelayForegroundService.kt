@@ -1,0 +1,338 @@
+package expo.modules.relayservice
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/**
+ * 常驻中继连接。
+ *
+ * 为什么不用 JS 侧的 WebSocket：App 切后台后进程会被系统挂起，JS 不再跑，
+ * 于是收不到消息也就没有通知。这里的连接、解析、通知全在原生层完成，
+ * 只要前台服务活着就能收。
+ *
+ * 协议与 JS 侧一致（见 relay/src/relay.mjs）：
+ *   auth → hello → sub(since) → msg/ack/history/upstream，25s 心跳。
+ */
+class RelayForegroundService : Service() {
+
+  companion object {
+    private const val TAG = "NightcordRelay"
+    private const val STATUS_CHANNEL = "relay_status"
+    private const val MESSAGES_CHANNEL = "relay_messages"
+    private const val STATUS_NOTIFICATION_ID = 1001
+
+    /** JS 侧通过 updateViewing 同步：App 在前台且正在看哪个房间。 */
+    @Volatile var appActive: Boolean = false
+    @Volatile var viewingRoom: String? = null
+
+    @Volatile var running: Boolean = false
+      private set
+
+    /** 供 Module 转发 send 帧（App 在前台时发送走这条路，避免两条连接）。 */
+    @Volatile
+    private var instance: RelayForegroundService? = null
+
+    fun sendFrame(text: String): Boolean = instance?.socket?.send(text) ?: false
+
+    fun start(context: Context, url: String, auth: String, sinceJson: String, identity: String) {
+      val intent = Intent(context, RelayForegroundService::class.java).apply {
+        action = ACTION_START
+        putExtra(EXTRA_URL, url)
+        putExtra(EXTRA_AUTH, auth)
+        putExtra(EXTRA_IDENTITY, identity)
+        putExtra(EXTRA_SINCE, sinceJson)
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        context.startForegroundService(intent)
+      } else {
+        context.startService(intent)
+      }
+    }
+
+    fun shutdown(context: Context) {
+      context.startService(Intent(context, RelayForegroundService::class.java).apply {
+        action = ACTION_STOP
+      })
+    }
+
+    const val ACTION_START = "expo.modules.relayservice.START"
+    const val ACTION_STOP = "expo.modules.relayservice.STOP"
+    private const val EXTRA_URL = "url"
+    private const val EXTRA_AUTH = "auth"
+    private const val EXTRA_IDENTITY = "identity"
+    private const val EXTRA_SINCE = "since"
+  }
+
+  private val handler = Handler(Looper.getMainLooper())
+  private var socket: WebSocket? = null
+  private var client: OkHttpClient? = null
+  private var attempt = 0
+  private var stopped = true
+  private var url: String = ""
+  private var auth: String = ""
+  private var identity: String = ""
+
+  override fun onCreate() {
+    super.onCreate()
+    instance = this
+  }
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    when (intent?.action) {
+      ACTION_STOP -> {
+        stopSelf()
+        return START_NOT_STICKY
+      }
+      ACTION_START -> {
+        url = intent.getStringExtra(EXTRA_URL) ?: return START_NOT_STICKY
+        auth = intent.getStringExtra(EXTRA_AUTH) ?: return START_NOT_STICKY
+        identity = intent.getStringExtra(EXTRA_IDENTITY) ?: ""
+        val since = parseIntMap(intent.getStringExtra(EXTRA_SINCE))
+        startForegroundCompat()
+        stopped = false
+        running = true
+        connect(since)
+        return START_STICKY
+      }
+      else -> {
+        // 被系统重启：没有参数就不要再拉起连接
+        if (url.isEmpty()) {
+          stopSelf()
+          return START_NOT_STICKY
+        }
+        startForegroundCompat()
+        stopped = false
+        connect(emptyMap())
+        return START_STICKY
+      }
+    }
+  }
+
+  override fun onDestroy() {
+    instance = null
+    stopped = true
+    running = false
+    handler.removeCallbacksAndMessages(null)
+    socket?.close(1000, "service stopped")
+    socket = null
+    client?.dispatcher?.executorService?.shutdown()
+    client = null
+    RelayBus.emitState("down")
+    super.onDestroy()
+  }
+
+  // --- 连接 ---------------------------------------------------------------
+
+  private fun connect(since: Map<String, Int>) {
+    val request = Request.Builder().url(url).build()
+    val ok = OkHttpClient.Builder()
+      .pingInterval(25, TimeUnit.SECONDS)
+      .connectTimeout(15, TimeUnit.SECONDS)
+      .readTimeout(0, TimeUnit.MILLISECONDS)
+      .build()
+    client?.dispatcher?.executorService?.shutdown()
+    client = ok
+
+    socket = ok.newWebSocket(request, object : WebSocketListener() {
+      override fun onOpen(webSocket: WebSocket, response: Response) {
+        attempt = 0
+        val parts = auth.split(":", limit = 2)
+        val authFrame = JSONObject().apply {
+          put("op", "auth")
+          if (parts.size == 2) {
+            put("deviceId", parts[0])
+            put("token", parts[1])
+          }
+        }
+        webSocket.send(authFrame.toString())
+        pendingSince = since
+      }
+
+      override fun onMessage(webSocket: WebSocket, text: String) {
+        handleFrame(webSocket, text)
+      }
+
+      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        Log.w(TAG, "socket failure: ${t.message}")
+        RelayBus.emitState("down")
+        scheduleReconnect()
+      }
+
+      override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+        RelayBus.emitState("down")
+        scheduleReconnect()
+      }
+    })
+  }
+
+  /** auth 之后才知道要订哪些房间：hello 帧里带回当前订阅，再按 since 续流。 */
+  private var pendingSince: Map<String, Int> = emptyMap()
+
+  private fun handleFrame(webSocket: WebSocket, text: String) {
+    RelayBus.emitFrame(text)
+    val frame = try {
+      JSONObject(text)
+    } catch (e: Exception) {
+      return
+    }
+    when (frame.optString("op")) {
+      "hello" -> {
+        val roomsJson = frame.optJSONArray("rooms") ?: return
+        val rooms = mutableListOf<String>()
+        for (i in 0 until roomsJson.length()) rooms.add(roomsJson.getString(i))
+        val sinceJson = JSONObject()
+        rooms.forEach { sinceJson.put(it, pendingSince[it] ?: 0) }
+        val sub = JSONObject().apply {
+          put("op", "sub")
+          put("rooms", org.json.JSONArray(rooms))
+          put("since", sinceJson)
+        }
+        webSocket.send(sub.toString())
+        RelayBus.emitState("up")
+      }
+      "msg" -> handleMessage(frame)
+      else -> Unit
+    }
+  }
+
+  private fun handleMessage(frame: JSONObject) {
+    if (frame.optBoolean("self", false)) return
+    val room = frame.optString("room")
+    if (appActive && viewingRoom == room) return
+    notifyMessage(
+      room = room,
+      seq = frame.optLong("seq", 0),
+      sender = frame.optString("sender"),
+      body = frame.optString("body"),
+    )
+  }
+
+  private fun scheduleReconnect() {
+    if (stopped) return
+    val delay = minOf(30_000L, 1_000L * (1 shl minOf(attempt, 5)))
+    attempt += 1
+    handler.postDelayed({
+      if (!stopped) connect(pendingSince)
+    }, delay)
+  }
+
+  // --- 通知 ---------------------------------------------------------------
+
+  private fun startForegroundCompat() {
+    ensureChannels()
+    val notification = NotificationCompat.Builder(this, STATUS_CHANNEL)
+      .setContentTitle("Nightcord")
+      .setContentText("正在接收消息")
+      .setSmallIcon(android.R.drawable.stat_notify_chat)
+      .setPriority(NotificationCompat.PRIORITY_LOW)
+      .setOngoing(true)
+      .setSilent(true)
+      .build()
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+      startForeground(
+        STATUS_NOTIFICATION_ID,
+        notification,
+        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+      )
+    } else {
+      startForeground(STATUS_NOTIFICATION_ID, notification)
+    }
+  }
+
+  private fun ensureChannels() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val manager = getSystemService(NotificationManager::class.java) ?: return
+    if (manager.getNotificationChannel(STATUS_CHANNEL) == null) {
+      manager.createNotificationChannel(
+        NotificationChannel(STATUS_CHANNEL, "连接状态", NotificationManager.IMPORTANCE_LOW).apply {
+          setShowBadge(false)
+        },
+      )
+    }
+    if (manager.getNotificationChannel(MESSAGES_CHANNEL) == null) {
+      manager.createNotificationChannel(
+        NotificationChannel(MESSAGES_CHANNEL, "消息", NotificationManager.IMPORTANCE_HIGH),
+      )
+    }
+  }
+
+  private fun notifyMessage(room: String, seq: Long, sender: String, body: String) {
+    ensureChannels()
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("nightcordapp://room/$room?seq=$seq")).apply {
+      setPackage(packageName)
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    }
+    val pending = PendingIntent.getActivity(
+      this,
+      (room.hashCode() * 31 + seq).toInt(),
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    val notification = NotificationCompat.Builder(this, MESSAGES_CHANNEL)
+      .setContentTitle(sender.ifEmpty { "Nightcord" })
+      .setContentText(preview(body))
+      .setStyle(NotificationCompat.BigTextStyle().bigText(preview(body, 300)))
+      .setSmallIcon(android.R.drawable.stat_notify_chat)
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setAutoCancel(true)
+      .setContentIntent(pending)
+      .setGroup("room:$room")
+      .build()
+
+    try {
+      getSystemService(NotificationManager::class.java)
+        ?.notify((room.hashCode() * 31 + seq).toInt(), notification)
+    } catch (e: SecurityException) {
+      Log.w(TAG, "no permission to notify: ${e.message}")
+    }
+  }
+
+  private fun parseIntMap(raw: String?): Map<String, Int> {
+    if (raw.isNullOrEmpty()) return emptyMap()
+    return try {
+      val json = JSONObject(raw)
+      json.keys().asSequence().associateWith { json.optInt(it, 0) }
+    } catch (e: Exception) {
+      emptyMap()
+    }
+  }
+
+  override fun onTaskRemoved(rootIntent: Intent?) {
+    // 用户从最近任务里划掉时，别顺手把常驻连接也带走
+    super.onTaskRemoved(rootIntent)
+  }
+}
+
+/** 把 SEKAI 富文本压成通知栏里能看的一行。 */
+internal fun preview(body: String, limit: Int = 120): String {
+  var text = body
+    .replace(Regex("<\\\$SEKAI:[^>]*>"), " ")
+    .replace(Regex("\\[[a-zA-Z]+:[^\\]]*\\]"), " ")
+    .replace(Regex("\\s+"), " ")
+    .trim()
+  if (text.isEmpty()) text = "[消息]"
+  return if (text.length > limit) text.substring(0, limit - 1) + "…" else text
+}

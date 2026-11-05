@@ -5,6 +5,7 @@
  */
 
 import { parseAuth, type Settings } from '../config';
+import * as nativeRelay from '../../modules/relay-service';
 import { isMentioned } from '../sekai/mention.ts';
 import {
   addOutbox,
@@ -40,6 +41,9 @@ export class RelayClient {
   private lastFrameAt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  /** 有原生前台服务时，连接与通知都在原生层，JS 只消费帧。 */
+  private useNative = nativeRelay.isAvailable;
+  private nativeSubscriptions: Array<() => void> = [];
 
   /** 建立连接并订阅 settings.rooms；当前打开的是 settings.room。 */
   connect(settings: Settings): void {
@@ -60,13 +64,17 @@ export class RelayClient {
     void (async () => {
       await this.loadRoom(settings.room);
       await this.refreshUnread();
+      if (this.useNative) await this.startNative(settings);
     })();
-    this.open();
+    if (!this.useNative) this.open();
   }
 
   disconnect(): void {
     this.stopped = true;
     this.clearTimers();
+    for (const unsubscribe of this.nativeSubscriptions) unsubscribe();
+    this.nativeSubscriptions = [];
+    if (this.useNative) nativeRelay.stop();
     if (this.ws) {
       const ws = this.ws;
       this.ws = null;
@@ -135,6 +143,33 @@ export class RelayClient {
   }
 
   // --- 内部 ---------------------------------------------------------------
+
+  /**
+   * 交给原生服务：它自己 auth/sub/心跳/重连，并在需要时直接发通知。
+   * 我们只把 since 算好递过去，之后消费它转发的帧。
+   */
+  private async startNative(settings: Settings): Promise<void> {
+    const since: Record<string, number> = {};
+    for (const room of this.rooms) since[room] = await getLastSeq(room);
+
+    this.nativeSubscriptions.push(
+      nativeRelay.onFrame((raw) => {
+        try {
+          void this.handleFrame(JSON.parse(raw) as RelayFrame);
+        } catch {
+          /* 原生那边已经解析过一遍，这里失败就当坏帧丢掉 */
+        }
+      }),
+    );
+    this.nativeSubscriptions.push(
+      nativeRelay.onState((state) => {
+        chatStore.set({ status: state === 'up' ? 'online' : 'offline' });
+      }),
+    );
+
+    chatStore.set({ status: 'connecting', detail: '' });
+    nativeRelay.start(settings.relayUrl, settings.auth, since, '');
+  }
 
   private async loadRoom(room: string): Promise<void> {
     const cached = await listMessages(room, 200);
@@ -243,6 +278,7 @@ export class RelayClient {
         chatStore.set({ status: 'online', identity: this.identity });
         // 身份是 hello 才拿到的，之前的未读/@ 统计跑不了，这里补一次
         void this.refreshAllMentions();
+        if (this.useNative) return; // 原生服务已经发过 sub，重复订阅会拿到重复历史
         const since: Record<string, number> = {};
         for (const room of this.rooms) since[room] = await getLastSeq(room);
         if (this.rooms.length) this.sendFrame({ op: 'sub', rooms: this.rooms, since });
@@ -364,6 +400,7 @@ export class RelayClient {
   }
 
   private sendFrame(frame: unknown): boolean {
+    if (this.useNative) return nativeRelay.send(frame);
     if (!this.ws || this.ws.readyState !== 1) return false;
     try {
       this.ws.send(JSON.stringify(frame));
