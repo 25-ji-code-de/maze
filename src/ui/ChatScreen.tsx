@@ -8,7 +8,6 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   FlatList,
   KeyboardAvoidingView,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -91,7 +90,9 @@ export function ChatScreen({
   return (
     <KeyboardAvoidingView
       style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      // 项目开了 edgeToEdge，adjustResize 不再改变窗口高度，键盘会直接盖住输入栏。
+      // KeyboardAvoidingView 按键盘与自身底边算重叠高度，所以两个平台都交给它。
+      behavior="padding"
     >
       <View style={[styles.header, __DEV__ && styles.headerDevOffset]}>
         <View style={styles.headerLeft}>
