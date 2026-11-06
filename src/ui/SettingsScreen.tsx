@@ -85,7 +85,7 @@ export function SettingsScreen({
         autoCorrect={false}
       />
       <Text style={styles.hint}>
-        私聊房是 64 位 hex，等同于密钥；中继是公共 demo 的转发层，别往里面放敏感内容。
+        私聊房是 64 位 hex，等同于密钥；房间内容是公开的，别往里放敏感内容。
       </Text>
 
       <View style={styles.switchRow}>

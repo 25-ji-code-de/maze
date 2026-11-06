@@ -132,6 +132,14 @@ relay 侧的发送路径由 `relay/test/relay.test.mjs` 覆盖（ack + self 回�
   `GRADLE_OPTS="-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=10808 -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=10808"`。
 - **NDK 是硬需求**：`newArchEnabled=false` 也照样要，配置阶段就会报 `[CXX1101]`。
 
+## 上游变动与客户端的关系
+
+2026-11 Nightcord 把后端从 Cloudflare 公共 demo 换成了自己的
+`chat.nightcord.de5.net`，并要求先换访客 cookie 才能收帧。
+
+**客户端不需要跟着改**：手机只连你自己的中继（`ws://…/v1/ws`），
+上游的会话、cookie、Origin、代理全部由 `relay/` 处理。换后端只需重启中继。
+
 ## 下一步（M4 剩余部分）
 
 1. 在 `modules/relay-service/` 写 Kotlin Expo Module：`FOREGROUND_SERVICE_TYPE_DATA_SYNC`
