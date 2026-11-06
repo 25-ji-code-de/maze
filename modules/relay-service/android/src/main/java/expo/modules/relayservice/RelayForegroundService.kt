@@ -83,6 +83,8 @@ class RelayForegroundService : Service() {
   }
 
   private val handler = Handler(Looper.getMainLooper())
+  /** 代际号：重复 start 时旧 socket 的回调与重连必须作废，否则两条连接会互踢。 */
+  private var gen = 0
   private var socket: WebSocket? = null
   private var client: OkHttpClient? = null
   private var attempt = 0
@@ -112,7 +114,7 @@ class RelayForegroundService : Service() {
         startForegroundCompat()
         stopped = false
         running = true
-        connect(since)
+        restart(since)
         return START_STICKY
       }
       else -> {
@@ -123,7 +125,7 @@ class RelayForegroundService : Service() {
         }
         startForegroundCompat()
         stopped = false
-        connect(emptyMap())
+        restart(emptyMap())
         return START_STICKY
       }
     }
@@ -144,18 +146,32 @@ class RelayForegroundService : Service() {
 
   // --- 连接 ---------------------------------------------------------------
 
-  private fun connect(since: Map<String, Int>) {
+  /** 停掉现有连接与待重连，换新代际号后重连。 */
+  private fun restart(since: Map<String, Int>) {
+    gen += 1
+    handler.removeCallbacksAndMessages(null)
+    client?.dispatcher?.executorService?.shutdown()
+    socket?.cancel()
+    socket = null
+    client = null
+    connect(since, gen)
+  }
+
+  private fun connect(since: Map<String, Int>, myGen: Int) {
     val request = Request.Builder().url(url).build()
     val ok = OkHttpClient.Builder()
       .pingInterval(25, TimeUnit.SECONDS)
       .connectTimeout(15, TimeUnit.SECONDS)
       .readTimeout(0, TimeUnit.MILLISECONDS)
       .build()
-    client?.dispatcher?.executorService?.shutdown()
     client = ok
 
     socket = ok.newWebSocket(request, object : WebSocketListener() {
       override fun onOpen(webSocket: WebSocket, response: Response) {
+        if (myGen != gen) {
+          webSocket.cancel()
+          return
+        }
         attempt = 0
         val parts = auth.split(":", limit = 2)
         val authFrame = JSONObject().apply {
@@ -170,18 +186,21 @@ class RelayForegroundService : Service() {
       }
 
       override fun onMessage(webSocket: WebSocket, text: String) {
+        if (myGen != gen) return
         handleFrame(webSocket, text)
       }
 
       override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        if (myGen != gen) return
         Log.w(TAG, "socket failure: ${t.message}")
         RelayBus.emitState("down")
-        scheduleReconnect()
+        scheduleReconnect(myGen)
       }
 
       override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+        if (myGen != gen) return
         RelayBus.emitState("down")
-        scheduleReconnect()
+        scheduleReconnect(myGen)
       }
     })
   }
@@ -228,12 +247,12 @@ class RelayForegroundService : Service() {
     )
   }
 
-  private fun scheduleReconnect() {
-    if (stopped) return
+  private fun scheduleReconnect(myGen: Int) {
+    if (stopped || myGen != gen) return
     val delay = minOf(30_000L, 1_000L * (1 shl minOf(attempt, 5)))
     attempt += 1
     handler.postDelayed({
-      if (!stopped) connect(pendingSince)
+      if (!stopped && myGen == gen) connect(pendingSince, gen)
     }, delay)
   }
 
