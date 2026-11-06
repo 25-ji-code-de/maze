@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   FlatList,
   KeyboardAvoidingView,
@@ -44,6 +44,13 @@ export function ChatScreen({
   const listRef = useRef<FlatList<StoredMessage> | null>(null);
   const room = state.activeRoom || settings.room;
 
+  /**
+   * 列表是 inverted 的：数组倒序喂给 FlatList，index 0 画在最下面。
+   * 这样「最新消息」永远在 offset 0，不用 scrollToEnd 去估内容高度
+   * （估出来的位置一轮滚不到位，补滚一轮就是用户看到的「闪两下」）。
+   */
+  const reversed = useMemo(() => [...state.messages].reverse(), [state.messages]);
+
   useEffect(() => {
     setViewingRoom(room);
     return () => setViewingRoom(null);
@@ -66,17 +73,13 @@ export function ChatScreen({
     };
   }, [room]);
 
-  useEffect(() => {
-    if (!state.messages.length) return;
-    const timer = setTimeout(() => listRef.current?.scrollToEnd({ animated: false }), 60);
-    return () => clearTimeout(timer);
-  }, [state.messages.length]);
-
   const send = () => {
     const body = draft.trim();
     if (!body) return;
     setDraft('');
     void relayClient.send(body);
+    // 自己发完要能立刻看到：offset 0 就是最新，是精确位置，不存在估错的问题
+    requestAnimationFrame(() => listRef.current?.scrollToOffset({ offset: 0, animated: false }));
   };
 
   const statusLine = [
@@ -109,8 +112,9 @@ export function ChatScreen({
 
       <FlatList
         ref={listRef}
-        data={state.messages}
-        keyExtractor={(item) => `${item.room}:${item.seq}`}
+        inverted
+        data={reversed}
+        keyExtractor={(item) => `${item.source}|${item.room}|${item.seq}`}
         contentContainerStyle={styles.list}
         renderItem={({ item }) => {
           const mine = isMentioned(item.body, state.identity);
@@ -124,7 +128,6 @@ export function ChatScreen({
             </View>
           );
         }}
-        onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
       />
 
       {state.pending.length > 0 ? (
