@@ -36,6 +36,8 @@ export class RelayClient {
   private settings: Settings | null = null;
   private rooms: string[] = [];
   private identity = '';
+  /** 当前上游地址：本地消息按它分区，换上游不清数据 */
+  private source = '';
   private stopped = true;
   private attempt = 0;
   private lastFrameAt = 0;
@@ -49,6 +51,7 @@ export class RelayClient {
   connect(settings: Settings): void {
     this.disconnect();
     this.settings = settings;
+    this.source = settings.relayUrl;
     this.rooms = [...settings.rooms];
     this.stopped = false;
     this.attempt = 0;
@@ -121,7 +124,7 @@ export class RelayClient {
     this.rooms = [...this.rooms, room];
     this.settings = { ...this.settings, rooms: this.rooms } as Settings;
     chatStore.set({ rooms: this.rooms });
-    const since = await getLastSeq(room);
+    const since = await getLastSeq(this.source, room);
     this.sendFrame({ op: 'sub', rooms: [room], since: { [room]: since } });
     await this.switchRoom(room);
   }
@@ -150,7 +153,7 @@ export class RelayClient {
    */
   private async startNative(settings: Settings): Promise<void> {
     const since: Record<string, number> = {};
-    for (const room of this.rooms) since[room] = await getLastSeq(room);
+    for (const room of this.rooms) since[room] = await getLastSeq(this.source, room);
 
     this.nativeSubscriptions.push(
       nativeRelay.onFrame((raw) => {
@@ -174,10 +177,10 @@ export class RelayClient {
   private async loadRoom(room: string): Promise<void> {
     const cached = await listMessages(room, 200);
     if (cached.length) chatStore.mergeMessages(cached);
-    // 首次打开这个房间（或老版本没有已读游标）时，把现有历史当作已读，
-    // 否则一装上新版本就会显示 99+ 的假未读。
-    if ((await getReadSeq(room)) === 0 && cached.length) {
-      await setReadSeq(room, cached[cached.length - 1].seq);
+    // 首次连上这台上游时，把它已有的历史当作已读，否则会显示 99+ 的假未读。
+    if ((await getReadSeq(this.source, room)) === 0) {
+      const last = await getLastSeq(this.source, room);
+      if (last > 0) await setReadSeq(this.source, room, last);
     }
   }
 
@@ -188,15 +191,14 @@ export class RelayClient {
   }
 
   private async markRead(room: string): Promise<void> {
-    const messages = chatStore.getState().messages;
-    const last = messages.length ? messages[messages.length - 1].seq : await getLastSeq(room);
-    if (last > 0) await setReadSeq(room, last);
+    const last = await getLastSeq(this.source, room);
+    if (last > 0) await setReadSeq(this.source, room, last);
     chatStore.setUnread(room, 0);
   }
 
   private async refreshUnread(): Promise<void> {
     for (const room of this.rooms) {
-      chatStore.setUnread(room, await countUnread(room));
+      chatStore.setUnread(room, await countUnread(this.source, room));
       await this.refreshMentions(room);
     }
   }
@@ -208,8 +210,8 @@ export class RelayClient {
   /** 未读里有多少条在 @ 我（够用来标角标，不必精确到永远）。 */
   private async refreshMentions(room: string): Promise<void> {
     if (!this.identity) return;
-    const since = await getReadSeq(room);
-    const unread = await messagesSince(room, since, 200);
+    const since = await getReadSeq(this.source, room);
+    const unread = await messagesSince(this.source, room, since, 200);
     const count = unread.filter((message) => !message.self && isMentioned(message.body, this.identity)).length;
     chatStore.setMentions(room, count);
   }
@@ -280,7 +282,7 @@ export class RelayClient {
         void this.refreshAllMentions();
         if (this.useNative) return; // 原生服务已经发过 sub，重复订阅会拿到重复历史
         const since: Record<string, number> = {};
-        for (const room of this.rooms) since[room] = await getLastSeq(room);
+        for (const room of this.rooms) since[room] = await getLastSeq(this.source, room);
         if (this.rooms.length) this.sendFrame({ op: 'sub', rooms: this.rooms, since });
         return;
       }
@@ -289,6 +291,7 @@ export class RelayClient {
         const messages = (frame.messages as WireMessage[] | undefined) ?? [];
         if (!room || !messages.length) return;
         const stored: StoredMessage[] = messages.map((message) => ({
+          source: this.source,
           room,
           seq: message.seq,
           ts: message.ts,
@@ -297,13 +300,13 @@ export class RelayClient {
           self: false,
         }));
         await insertMessages(room, stored);
-        await setLastSeq(room, stored[stored.length - 1].seq);
-        // 全新安装/首次同步这个房间时，补进来的历史不该算未读
-        if ((await getReadSeq(room)) === 0) {
-          await setReadSeq(room, stored[stored.length - 1].seq);
+        await setLastSeq(this.source, room, stored[stored.length - 1].seq);
+        // 首次同步这个房间时，补进来的历史不该算未读
+        if ((await getReadSeq(this.source, room)) === 0) {
+          await setReadSeq(this.source, room, stored[stored.length - 1].seq);
         }
         if (room === this.settings?.room) chatStore.mergeMessages(stored);
-        chatStore.setUnread(room, await countUnread(room));
+        chatStore.setUnread(room, await countUnread(this.source, room));
         await this.refreshMentions(room);
         await this.flushOutbox(room);
         return;
@@ -348,6 +351,7 @@ export class RelayClient {
     if (!settings) return;
 
     const stored: StoredMessage = {
+      source: this.source,
       room: message.room,
       seq: message.seq,
       ts: message.ts,
@@ -356,7 +360,7 @@ export class RelayClient {
       self: !!message.self,
     };
     await insertMessages(message.room, [stored]);
-    await setLastSeq(message.room, message.seq);
+    await setLastSeq(this.source, message.room, message.seq);
 
     const isOpenRoom = message.room === settings.room;
     const isBeingRead = getViewingRoom() === message.room;
@@ -365,11 +369,11 @@ export class RelayClient {
     if (isOpenRoom) chatStore.mergeMessages([stored]);
 
     if (isBeingRead && isOpenRoom) {
-      await setReadSeq(message.room, message.seq);
+      await setReadSeq(this.source, message.room, message.seq);
       chatStore.setUnread(message.room, 0);
       chatStore.setMentions(message.room, 0);
     } else {
-      chatStore.setUnread(message.room, await countUnread(message.room));
+      chatStore.setUnread(message.room, await countUnread(this.source, message.room));
       if (mentioned) {
         chatStore.setMentions(message.room, (chatStore.getState().mentions[message.room] ?? 0) + 1);
       }

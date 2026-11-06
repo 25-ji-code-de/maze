@@ -43,6 +43,10 @@ const initialState: ChatState = {
 
 type Listener = () => void;
 
+function contentKey(message: StoredMessage): string {
+  return `${message.room}|${message.ts}|${message.sender}|${message.body}`;
+}
+
 class ChatStore {
   private state: ChatState = initialState;
   private listeners = new Set<Listener>();
@@ -61,13 +65,26 @@ class ChatStore {
     for (const listener of this.listeners) listener();
   }
 
-  /** 按 seq 去重合并当前房间的消息，保持升序。 */
+  /**
+   * 合并当前房间的消息，保持时间升序。
+   * 去重按（ts, sender, body）——同一台上游重复回放、或两台指向同一上游的中继
+   * 各自回放同一条消息时，只留一条；seq 只在单台上游内部可比，不能跨上游用。
+   */
   mergeMessages(incoming: StoredMessage[]): void {
     if (!incoming.length) return;
-    const bySeq = new Map<number, StoredMessage>();
-    for (const message of this.state.messages) bySeq.set(message.seq, message);
-    for (const message of incoming) bySeq.set(message.seq, message);
-    const messages = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+    // store 只放当前房间的消息：loadRoom 是异步的，切房后迟到的结果必须丢掉，
+    // 否则两个房间的消息会串在一起
+    const activeRoom = this.state.activeRoom;
+    const byContent = new Map<string, StoredMessage>();
+    for (const message of this.state.messages) byContent.set(contentKey(message), message);
+    for (const message of incoming) {
+      if (activeRoom && message.room !== activeRoom) continue;
+      const key = contentKey(message);
+      const existing = byContent.get(key);
+      // 自己发的消息被上游历史回放时 self 会变回 false，别把「我发的」标记弄丢
+      byContent.set(key, existing?.self ? { ...message, self: true } : message);
+    }
+    const messages = [...byContent.values()].sort((a, b) => a.ts - b.ts || a.seq - b.seq);
     this.set({ messages: messages.slice(-500) });
   }
 

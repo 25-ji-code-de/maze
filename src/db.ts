@@ -7,6 +7,8 @@
 import * as SQLite from 'expo-sqlite';
 
 export type StoredMessage = {
+  /** 上游（中继）地址：每台上游的 seq 各自从 1 编号，必须分开存 */
+  source: string;
   room: string;
   seq: number;
   ts: number;
@@ -23,6 +25,7 @@ export type OutboxItem = {
 };
 
 type MessageRow = {
+  source: string;
   room: string;
   seq: number;
   ts: number;
@@ -40,6 +43,8 @@ type OutboxRow = {
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
+const SCHEMA_VERSION = 2;
+
 /**
  * expo-sqlite 的 withTransactionAsync 不可重入：历史回填与实时消息并发写入
  * 会抛 "cannot start a transaction within a transaction"。所有写入排成一队。
@@ -56,15 +61,6 @@ async function open(): Promise<SQLite.SQLiteDatabase> {
   const db = await SQLite.openDatabaseAsync('nightcord.db');
   await db.execAsync(`
     PRAGMA journal_mode = WAL;
-    CREATE TABLE IF NOT EXISTS messages (
-      room TEXT NOT NULL,
-      seq INTEGER NOT NULL,
-      ts INTEGER NOT NULL,
-      sender TEXT NOT NULL,
-      body TEXT NOT NULL,
-      self INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (room, seq)
-    );
     CREATE TABLE IF NOT EXISTS outbox (
       cmsg_id TEXT PRIMARY KEY,
       room TEXT NOT NULL,
@@ -76,7 +72,62 @@ async function open(): Promise<SQLite.SQLiteDatabase> {
       value TEXT NOT NULL
     );
   `);
+  const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+  if ((row?.user_version ?? 0) < SCHEMA_VERSION) await migrate(db);
   return db;
+}
+
+/**
+ * v2：messages 从主键 (room, seq) 改成 (source, room, seq)。
+ * 换上游后 seq 会从 1 重新编号，只按 (room, seq) 存会让新旧两台上游互相顶掉，
+ * 于是旧记录被删、新记录被排到中间。这里保留旧记录，按上游分开编号。
+ */
+async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
+  // 用表结构而不是版本号判断：版号读错也不会把旧数据贴到错的上游上
+  const columns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(messages)');
+  if (!columns.some((column) => column.name === 'source')) {
+    const legacyRelay = await db.getFirstAsync<{ value: string }>("SELECT value FROM kv WHERE key = 'relayUrl'");
+    const source = legacyRelay?.value ?? '';
+    const existing = columns.length > 0;
+    if (existing) {
+      await db.execAsync('ALTER TABLE messages RENAME TO messages_v1;');
+    }
+    await db.execAsync(`
+      CREATE TABLE messages (
+        source TEXT NOT NULL,
+        room TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        ts INTEGER NOT NULL,
+        sender TEXT NOT NULL,
+        body TEXT NOT NULL,
+        self INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (source, room, seq)
+      );
+      CREATE UNIQUE INDEX messages_dedupe ON messages(room, ts, sender, body);
+    `);
+    if (existing) {
+      // 老库里没有上游信息，按上次连的那台上游归档。
+      // GROUP BY 兜一层：v1 主键只有 (room, seq)，万一同一句被存过两次，
+      // 建唯一索引会直接失败、库打不开。
+      await db.runAsync(
+        `INSERT OR IGNORE INTO messages(source, room, seq, ts, sender, body, self)
+           SELECT ?, m.room, m.seq, m.ts, m.sender, m.body, m.self
+             FROM messages_v1 AS m
+            WHERE m.rowid IN (SELECT MIN(rowid) FROM messages_v1 GROUP BY room, ts, sender, body)`,
+        source,
+      );
+      await db.execAsync('DROP TABLE messages_v1;');
+      for (const prefix of ['seq', 'read']) {
+        const rows = await db.getAllAsync<{ key: string; value: string }>('SELECT key, value FROM kv WHERE key LIKE ?', `${prefix}:%`);
+        for (const old of rows) {
+          const room = old.key.slice(prefix.length + 1);
+          await db.runAsync('INSERT OR REPLACE INTO kv(key, value) VALUES (?, ?)', `${prefix}:${source}:${room}`, old.value);
+          await db.runAsync('DELETE FROM kv WHERE key = ?', old.key);
+        }
+      }
+    }
+  }
+  await db.execAsync(`PRAGMA user_version = ${SCHEMA_VERSION};`);
 }
 
 export function getDb(): Promise<SQLite.SQLiteDatabase> {
@@ -101,7 +152,8 @@ export async function insertMessages(room: string, messages: StoredMessage[]): P
     const db = await getDb();
     for (const message of messages) {
       await db.runAsync(
-        'INSERT OR IGNORE INTO messages(room, seq, ts, sender, body, self) VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT OR IGNORE INTO messages(source, room, seq, ts, sender, body, self) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        message.source,
         room,
         message.seq,
         message.ts,
@@ -113,50 +165,48 @@ export async function insertMessages(room: string, messages: StoredMessage[]): P
   });
 }
 
+/**
+ * 一个房间的消息，含所有上游。上游的 ts 是同一台上游给的，跨上游也是同一个时间轴，
+ * 所以显示顺序按 ts 排——两台上游的 seq 不可比。
+ */
 export async function listMessages(room: string, limit = 200): Promise<StoredMessage[]> {
   const db = await getDb();
   const rows = await db.getAllAsync<MessageRow>(
-    `SELECT room, seq, ts, sender, body, self FROM (
-       SELECT room, seq, ts, sender, body, self FROM messages
-        WHERE room = ? ORDER BY seq DESC LIMIT ?
-     ) ORDER BY seq ASC`,
+    `SELECT source, room, seq, ts, sender, body, self FROM (
+       SELECT source, room, seq, ts, sender, body, self FROM messages
+        WHERE room = ? ORDER BY ts DESC, seq DESC LIMIT ?
+     ) ORDER BY ts ASC, seq ASC`,
     room,
     limit,
   );
-  return rows.map((row) => ({
-    room: row.room,
-    seq: row.seq,
-    ts: row.ts,
-    sender: row.sender,
-    body: row.body,
-    self: row.self === 1,
-  }));
+  return rows.map(toStoredMessage);
 }
 
-export async function getLastSeq(room: string): Promise<number> {
-  const value = await getKey(`seq:${room}`);
+export async function getLastSeq(source: string, room: string): Promise<number> {
+  const value = await getKey(`seq:${source}:${room}`);
   return value ? Number(value) : 0;
 }
 
-export async function setLastSeq(room: string, seq: number): Promise<void> {
-  await setKey(`seq:${room}`, String(seq));
+export async function setLastSeq(source: string, room: string, seq: number): Promise<void> {
+  await setKey(`seq:${source}:${room}`, String(seq));
 }
 
-export async function getReadSeq(room: string): Promise<number> {
-  const value = await getKey(`read:${room}`);
+export async function getReadSeq(source: string, room: string): Promise<number> {
+  const value = await getKey(`read:${source}:${room}`);
   return value ? Number(value) : 0;
 }
 
-export async function setReadSeq(room: string, seq: number): Promise<void> {
-  await setKey(`read:${room}`, String(seq));
+export async function setReadSeq(source: string, room: string, seq: number): Promise<void> {
+  await setKey(`read:${source}:${room}`, String(seq));
 }
 
-/** 未读 = seq 大于已读游标的条数。 */
-export async function countUnread(room: string): Promise<number> {
-  const readSeq = await getReadSeq(room);
+/** 未读 = 当前上游 seq 大于已读游标的条数（别的上游的记录早就算读过了）。 */
+export async function countUnread(source: string, room: string): Promise<number> {
+  const readSeq = await getReadSeq(source, room);
   const db = await getDb();
   const row = await db.getFirstAsync<{ n: number }>(
-    'SELECT COUNT(*) AS n FROM messages WHERE room = ? AND seq > ?',
+    'SELECT COUNT(*) AS n FROM messages WHERE source = ? AND room = ? AND seq > ?',
+    source,
     room,
     readSeq,
   );
@@ -164,23 +214,29 @@ export async function countUnread(room: string): Promise<number> {
 }
 
 /** 已读游标之后的消息（供未读/@ 统计）。 */
-export async function messagesSince(room: string, seq: number, limit = 200): Promise<StoredMessage[]> {
+export async function messagesSince(source: string, room: string, seq: number, limit = 200): Promise<StoredMessage[]> {
   const db = await getDb();
   const rows = await db.getAllAsync<MessageRow>(
-    `SELECT room, seq, ts, sender, body, self FROM messages
-      WHERE room = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
+    `SELECT source, room, seq, ts, sender, body, self FROM messages
+      WHERE source = ? AND room = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
+    source,
     room,
     seq,
     limit,
   );
-  return rows.map((row) => ({
+  return rows.map(toStoredMessage);
+}
+
+function toStoredMessage(row: MessageRow): StoredMessage {
+  return {
+    source: row.source,
     room: row.room,
     seq: row.seq,
     ts: row.ts,
     sender: row.sender,
     body: row.body,
     self: row.self === 1,
-  }));
+  };
 }
 
 export async function addOutbox(item: OutboxItem): Promise<void> {
