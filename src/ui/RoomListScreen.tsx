@@ -67,7 +67,7 @@ export function RoomListScreen({
 
   return (
     <View style={styles.root}>
-      <View style={[styles.header, __DEV__ && styles.headerDevOffset]}>
+      <View style={styles.header}>
         <View>
           <BrandLogotype width={96} color={rgb(color.fg)} />
           <Text style={styles.status}>{statusLine}</Text>
@@ -123,7 +123,6 @@ export function RoomListScreen({
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: rgb(color.canvas) },
-  headerDevOffset: { paddingRight: 64 },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
