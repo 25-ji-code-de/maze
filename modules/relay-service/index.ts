@@ -18,6 +18,11 @@ type NativeRelayModule = {
   stop(): void;
   send(frame: string): boolean;
   updateViewing(active: boolean, room: string | null): void;
+  isUpstreamRunning(): boolean;
+  startUpstream(origin: string, roomsJson: string, name: string): boolean;
+  stopUpstream(): void;
+  sendUpstream(room: string, text: string): boolean;
+  guestCookie(): string;
 };
 
 let native: NativeRelayModule | null = null;
@@ -30,7 +35,7 @@ try {
 export const isAvailable = native !== null;
 
 type RelayEvents = {
-  onFrame: (event: { raw: string }) => void;
+  onFrame: (event: { raw: string; room: string }) => void;
   onState: (event: { state: string }) => void;
 };
 
@@ -55,13 +60,42 @@ export function send(frame: unknown): boolean {
   return native.send(JSON.stringify(frame));
 }
 
+/**
+ * 直连官方后端：连接、心跳、重连、通知全在原生层，一个房间一条连接。
+ * @returns 是否已交给原生服务
+ */
+export function startUpstream(origin: string, rooms: string[], name: string): boolean {
+  if (!native) return false;
+  return native.startUpstream(origin, JSON.stringify(rooms), name);
+}
+
+export function stopUpstream(): void {
+  native?.stopUpstream();
+}
+
+export function isUpstreamRunning(): boolean {
+  return native ? native.isUpstreamRunning() : false;
+}
+
+/** @returns 是否已交给原生 socket（未 ready 时原生会自己排队） */
+export function sendUpstream(room: string, text: string): boolean {
+  if (!native) return false;
+  return native.sendUpstream(room, text);
+}
+
+/** 原生服务持有的访客凭据；空串表示原生还没拿到。 */
+export function guestCookie(): string {
+  return native ? native.guestCookie() : '';
+}
+
 export function updateViewing(active: boolean, room: string | null): void {
   native?.updateViewing(active, room);
 }
 
-export function onFrame(listener: (raw: string) => void): () => void {
-  const subscription = emitter?.addListener('onFrame', (event: { raw: string }) => {
-    listener(event.raw);
+/** @param listener room 只在直连模式有值（一房间一条连接）；中继模式为空串 */
+export function onFrame(listener: (raw: string, room: string) => void): () => void {
+  const subscription = emitter?.addListener('onFrame', (event: { raw: string; room: string }) => {
+    listener(event.raw, event.room ?? '');
   });
   return () => subscription?.remove();
 }

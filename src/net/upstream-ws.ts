@@ -33,6 +33,7 @@ import {
 import { getViewingRoom } from '../notify';
 import { isMentioned } from '../sekai/mention.ts';
 import { chatStore } from '../store';
+import * as nativeRelay from '../../modules/relay-service';
 import { ensureGuestSession } from './guest-session';
 import { deliver } from './inbox';
 
@@ -86,6 +87,9 @@ export class UpstreamClient {
   private stopped = true;
   /** 本次进程里已经交给 socket 的待发消息，避免重连时重复投递 */
   private handedOff = new Set<string>();
+  /** 有原生前台服务时，连接/心跳/重连/通知都在原生层，JS 只消费帧。 */
+  private readonly useNative = nativeRelay.isAvailable;
+  private nativeSubscriptions: Array<() => void> = [];
 
   connect(settings: Settings): void {
     this.disconnect();
@@ -106,12 +110,19 @@ export class UpstreamClient {
       await this.loadRoom(settings.room);
       await this.refreshUnread();
       if (this.stopped) return;
+      if (this.useNative) {
+        this.startNative();
+        return;
+      }
       for (const room of settings.rooms) this.openRoom(room);
     })();
   }
 
   disconnect(): void {
     this.stopped = true;
+    for (const unsubscribe of this.nativeSubscriptions) unsubscribe();
+    this.nativeSubscriptions = [];
+    if (this.useNative) nativeRelay.stopUpstream();
     for (const link of this.links.values()) this.closeLink(link);
     this.links.clear();
     this.handedOff.clear();
@@ -159,6 +170,10 @@ export class UpstreamClient {
     const cmsgId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     await addOutbox({ cmsgId, room, body: trimmed, createdAt: Date.now() });
     await this.refreshPending(room);
+    if (this.useNative) {
+      if (nativeRelay.sendUpstream(room, trimmed)) this.handedOff.add(cmsgId);
+      return;
+    }
     this.flushOutbox(room);
   }
 
@@ -169,26 +184,59 @@ export class UpstreamClient {
 
   // --- 连接 ---------------------------------------------------------------
 
+  /**
+   * 交给原生前台服务：它自己拿访客会话、每房间一条连接、reconnect、发通知。
+   * 我们只把帧接回来落库，并在前台用同一条身份继续发消息。
+   */
+  private startNative(): void {
+    const settings = this.settings;
+    if (!settings) return;
+
+    for (const room of settings.rooms) this.ensureLink(room);
+
+    this.nativeSubscriptions.push(
+      nativeRelay.onFrame((raw, room) => {
+        const link = this.links.get(room);
+        if (!link) return;
+        link.lastFrameAt = Date.now();
+        this.handleFrame(link, raw, true);
+      }),
+    );
+    this.nativeSubscriptions.push(
+      nativeRelay.onState((state) => {
+        chatStore.set({ status: state === 'up' ? 'online' : 'offline' });
+      }),
+    );
+
+    chatStore.set({ status: 'connecting', detail: '' });
+    nativeRelay.startUpstream(this.source, settings.rooms, settings.name.trim());
+  }
+
+  /** 只建状态位，不建 socket（原生模式下 socket 在 Kotlin 那边）。 */
+  private ensureLink(room: string): Link {
+    const existing = this.links.get(room);
+    if (existing) return existing;
+    const link: Link = {
+      room,
+      ws: null,
+      ready: false,
+      gen: 0,
+      attempt: 0,
+      lastFrameAt: 0,
+      guestExpiresAt: 0,
+      watchdog: null,
+      reconnectTimer: null,
+      guestRecoveries: 0,
+      dead: false,
+    };
+    this.links.set(room, link);
+    return link;
+  }
+
   private openRoom(room: string): void {
     if (this.stopped || !this.settings) return;
-    let link = this.links.get(room);
-    if (link?.ws) return;
-    if (!link) {
-      link = {
-        room,
-        ws: null,
-        ready: false,
-        gen: 0,
-        attempt: 0,
-        lastFrameAt: 0,
-        guestExpiresAt: 0,
-        watchdog: null,
-        reconnectTimer: null,
-        guestRecoveries: 0,
-        dead: false,
-      };
-      this.links.set(room, link);
-    }
+    const link = this.ensureLink(room);
+    if (link.ws) return;
     link.gen += 1;
     chatStore.set({ status: 'connecting' });
     void this.openSocket(link, link.gen);
@@ -328,7 +376,7 @@ export class UpstreamClient {
 
   // --- 帧 -----------------------------------------------------------------
 
-  private handleFrame(link: Link, raw: string): void {
+  private handleFrame(link: Link, raw: string, nativeMode = false): void {
     let frame: Record<string, unknown>;
     try {
       frame = JSON.parse(raw) as Record<string, unknown>;
@@ -338,7 +386,7 @@ export class UpstreamClient {
 
     // 服务端的错误帧是 {error, code}，先按 code 分派
     if (typeof frame.code === 'string') {
-      this.handleCode(link, frame.code, typeof frame.error === 'string' ? frame.error : '');
+      this.handleCode(link, frame.code, typeof frame.error === 'string' ? frame.error : '', nativeMode);
       return;
     }
 
@@ -372,7 +420,7 @@ export class UpstreamClient {
     if (typeof frame.error === 'string') chatStore.set({ detail: frame.error });
   }
 
-  private handleCode(link: Link, code: string, error: string): void {
+  private handleCode(link: Link, code: string, error: string, nativeMode = false): void {
     switch (code) {
       case 'guest_session_required': {
         link.ready = false;
@@ -386,6 +434,7 @@ export class UpstreamClient {
           return;
         }
         link.guestRecoveries += 1;
+        if (nativeMode) return;
         void this.reconnectWithFreshSession(link);
         return;
       }
@@ -397,7 +446,7 @@ export class UpstreamClient {
         return;
       case 'auth_required':
         // 访客态不会出现；SEKAI Pass 接入后这里改成刷新 token 重发
-        void this.reconnectWithFreshSession(link);
+        if (!nativeMode) void this.reconnectWithFreshSession(link);
         return;
       case 'auth_invalid':
         link.dead = true;
@@ -461,18 +510,28 @@ export class UpstreamClient {
    */
   private flushOutbox(room: string): void {
     const link = this.links.get(room);
-    if (!link?.ready || !link.ws) return;
+    if (!link?.ready) return;
     void (async () => {
       for (const item of await listOutbox(room)) {
         if (this.handedOff.has(item.cmsgId)) continue;
-        try {
-          link.ws?.send(JSON.stringify({ message: item.body }));
-          this.handedOff.add(item.cmsgId);
-        } catch {
-          return;
-        }
+        const sent = this.useNative
+          ? nativeRelay.sendUpstream(room, item.body)
+          : link.ws !== null && this.sendOverSocket(link, item.body);
+        if (!sent) return;
+        this.handedOff.add(item.cmsgId);
       }
     })();
+  }
+
+  private sendOverSocket(link: Link, body: string): boolean {
+    const ws = link.ws;
+    if (!ws) return false;
+    try {
+      ws.send(JSON.stringify({ message: body }));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**

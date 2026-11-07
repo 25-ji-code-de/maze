@@ -7,16 +7,20 @@ package expo.modules.relayservice
  * 总线解耦，避免服务持有 Module 引用（会泄漏 Activity/Context）。
  */
 object RelayBus {
-  /** 收到上游帧时回调（原样 JSON 字符串）。App 不在前台时可以没人消费。 */
+  /**
+   * 收到上游帧时回调（原样 JSON 字符串）。
+   * room 只在直连模式有意义（一房间一条连接，上游帧本身不带房间名）；
+   * 中继模式传 null，帧里自带 room 字段。
+   */
   @Volatile
-  var frameListener: ((String) -> Unit)? = null
+  var frameListener: ((String, String?) -> Unit)? = null
 
   /** 连接状态变化：up / down。 */
   @Volatile
   var stateListener: ((String) -> Unit)? = null
 
-  fun emitFrame(raw: String) {
-    frameListener?.invoke(raw)
+  fun emitFrame(raw: String, room: String? = null) {
+    frameListener?.invoke(raw, room)
   }
 
   fun emitState(state: String) {

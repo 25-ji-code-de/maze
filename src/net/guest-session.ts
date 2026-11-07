@@ -13,6 +13,7 @@
  * 服务端 verifyGuest 要求**恰好一条**该 Cookie，所以头里只能有它。
  */
 
+import * as nativeRelay from '../../modules/relay-service';
 import { WEB_ORIGIN } from '../config';
 
 export type GuestSession = {
@@ -57,6 +58,15 @@ export function cachedGuestSession(origin: string): GuestSession | null {
  * @param force  忽略缓存重取一次（上游报 guest_session_required 时用）
  */
 export async function ensureGuestSession(origin: string, force = false): Promise<GuestSession> {
+  // 原生前台服务已经在用一条访客身份：同一个 App 不能变成两个访客，
+  // 所以原生手上有凭据时优先用它，别自己再建一条。
+  if (!force) {
+    const nativeCookie = nativeRelay.guestCookie();
+    if (nativeCookie) {
+      return { cookie: nativeCookie, id: '', expiresAt: Date.now() + 24 * 60 * 60 * 1000 };
+    }
+  }
+
   const base = httpOriginOf(origin);
   const cached = cache.get(base);
   if (!force && cached && cached.expiresAt - Date.now() > RENEW_BEFORE_MS) return cached;

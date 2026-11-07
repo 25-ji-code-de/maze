@@ -17,7 +17,7 @@ class RelayServiceModule : Module() {
     Events("onFrame", "onState")
 
     OnCreate {
-      RelayBus.frameListener = { raw -> sendEvent("onFrame", mapOf("raw" to raw)) }
+      RelayBus.frameListener = { raw, room -> sendEvent("onFrame", mapOf("raw" to raw, "room" to (room ?: ""))) }
       RelayBus.stateListener = { state -> sendEvent("onState", mapOf("state" to state)) }
     }
 
@@ -29,6 +29,28 @@ class RelayServiceModule : Module() {
     Function("isAvailable") { true }
 
     Function("isRunning") { RelayForegroundService.running }
+
+    // --- 直连官方后端 ---------------------------------------------------
+
+    Function("isUpstreamRunning") { UpstreamForegroundService.running }
+
+    Function("startUpstream") { origin: String, roomsJson: String, name: String ->
+      val context = appContext.reactContext ?: return@Function false
+      UpstreamForegroundService.start(context, origin, roomsJson, name)
+      true
+    }
+
+    Function("stopUpstream") {
+      appContext.reactContext?.let { UpstreamForegroundService.shutdown(it) }
+    }
+
+    /** 直连模式的发送：目标房间由 JS 指定（一个房间一条连接）。 */
+    Function("sendUpstream") { room: String, text: String ->
+      UpstreamForegroundService.sendMessage(room, text)
+    }
+
+    /** 原生没起来时，JS 可以用它拿访客凭据（同一条身份，不会变成两个访客）。 */
+    Function("guestCookie") { UpstreamForegroundService.guestCookie() }
 
     Function("start") { url: String, auth: String, sinceJson: String, identity: String ->
       val context = appContext.reactContext ?: return@Function false
@@ -48,6 +70,8 @@ class RelayServiceModule : Module() {
     Function("updateViewing") { active: Boolean, room: String? ->
       RelayForegroundService.appActive = active
       RelayForegroundService.viewingRoom = room
+      UpstreamForegroundService.appActive = active
+      UpstreamForegroundService.viewingRoom = room
     }
   }
 }
