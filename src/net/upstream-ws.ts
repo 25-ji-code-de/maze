@@ -34,6 +34,7 @@ import { getViewingRoom } from '../notify';
 import { isMentioned } from '../sekai/mention.ts';
 import { chatStore } from '../store';
 import * as nativeRelay from '../../modules/relay-service';
+import { type Member, applyPresence, readPresence } from '../sekai/presence';
 import { ensureGuestSession } from './guest-session';
 import { deliver } from './inbox';
 
@@ -87,6 +88,8 @@ export class UpstreamClient {
   private stopped = true;
   /** 本次进程里已经交给 socket 的待发消息，避免重连时重复投递 */
   private handedOff = new Set<string>();
+  /** 每个房间的在线成员。服务端不发完整名单，只推增量，所以只能自己攒。 */
+  private rosters = new Map<string, Member[]>();
   /** 有原生前台服务时，连接/心跳/重连/通知都在原生层，JS 只消费帧。 */
   private readonly useNative = nativeRelay.isAvailable;
   private nativeSubscriptions: Array<() => void> = [];
@@ -120,6 +123,7 @@ export class UpstreamClient {
 
   disconnect(): void {
     this.stopped = true;
+    this.rosters.clear();
     for (const unsubscribe of this.nativeSubscriptions) unsubscribe();
     this.nativeSubscriptions = [];
     if (this.useNative) nativeRelay.stopUpstream();
@@ -137,7 +141,13 @@ export class UpstreamClient {
     const settings = this.settings;
     if (!settings) return;
     this.settings = { ...settings, room };
-    chatStore.set({ activeRoom: room, messages: [], pending: [], detail: '' });
+    chatStore.set({
+      activeRoom: room,
+      messages: [],
+      pending: [],
+      detail: '',
+      members: this.rosters.get(room) ?? [],
+    });
     await this.loadRoom(room);
     await this.markRead(room);
     await this.refreshPending(room);
@@ -175,6 +185,17 @@ export class UpstreamClient {
       return;
     }
     this.flushOutbox(room);
+  }
+
+  /** 在线名单。原生模式下以原生层为准（JS 在后台会被挂起，会漏帧）。 */
+  membersOf(room: string): Member[] {
+    return this.rosters.get(room) ?? [];
+  }
+
+  /** 用原生层维护的名单覆盖本地（回到前台时补一次，防止后台漏帧导致名单过时）。 */
+  adoptRoster(room: string, members: Member[]): void {
+    this.rosters.set(room, members);
+    if (room === this.settings?.room) chatStore.set({ members });
   }
 
   async markRoomRead(room: string): Promise<void> {
@@ -429,9 +450,14 @@ export class UpstreamClient {
       return;
     }
 
-    // 在场变化先不展示：房间头部只有「在线/离线」，成员列表是后面的事
-    if (typeof frame.joined === 'string' || typeof frame.quit === 'string') return;
-    if (frame.type === 'profile') return;
+    // 在线成员：joined / quit / profile 三种帧，增量维护
+    const presence = readPresence(frame);
+    if (presence) {
+      const next = applyPresence(this.rosters.get(link.room) ?? [], presence);
+      this.rosters.set(link.room, next);
+      if (link.room === this.settings?.room) chatStore.set({ members: next });
+      return;
+    }
 
     if (typeof frame.message === 'string' && typeof frame.timestamp === 'number') {
       void this.handleMessage(link, frame, user);

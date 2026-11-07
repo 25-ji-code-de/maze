@@ -48,6 +48,11 @@ export class RelayClient {
   private nativeSubscriptions: Array<() => void> = [];
 
   /** 建立连接并订阅 settings.rooms；当前打开的是 settings.room。 */
+  /**
+   * 中继模式没有在线列表：relay/src/relay.mjs 只把 message|state|identity|error-frame
+   * 转发给设备，上游的 joined/quit 在那一层就被丢掉了。要让中继也支持，
+   * 得先改 Shadow 的帧转发策略 —— 记在 docs/QUIRKS.md 里，本版不做。
+   */
   connect(settings: Settings): void {
     this.disconnect();
     this.settings = settings;

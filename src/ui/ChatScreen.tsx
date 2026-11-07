@@ -21,6 +21,7 @@ import { chatClient } from '../net/client';
 import { isMentioned } from '../sekai/mention.ts';
 import { colorHexChoices, formatToken, replyToken } from '../sekai/compose';
 import { StickerKeyboard } from '../sekai/components/StickerKeyboard';
+import { MembersSheet } from './MembersSheet';
 import { StickerSuggestions } from '../sekai/components/StickerSuggestions';
 import { SekaiBody } from '../sekai/render';
 import { forwardBadge, parsePersonaMessage } from '../sekai/personas';
@@ -57,6 +58,7 @@ export function ChatScreen({
   const [panel, setPanel] = useState<'none' | 'menu' | 'color' | 'stickers'>('none');
   const [replyTo, setReplyTo] = useState<{ ts: number; sender: string; body: string } | null>(null);
   const [error, setError] = useState('');
+  const [membersOpen, setMembersOpen] = useState(false);
   /** 贴纸索引：渲染与补全都用它，启动时拉一次 */
   const [stickers, setStickers] = useState<StickerIndex>(() => peekIndex());
   const listRef = useRef<FlatList<StoredMessage> | null>(null);
@@ -214,6 +216,9 @@ export function ChatScreen({
             <Text style={styles.back}>‹ 房间</Text>
           </Pressable>
           <Text style={styles.room}># {room}</Text>
+          <Pressable onPress={() => setMembersOpen(true)} hitSlop={8}>
+            <Text style={styles.memberCount}>{state.members.length} 人在线</Text>
+          </Pressable>
           <Text style={styles.status}>{statusLine}</Text>
         </View>
         <Pressable onPress={onOpenSettings} hitSlop={12}>
@@ -400,6 +405,12 @@ export function ChatScreen({
         />
       ) : null}
 
+      <MembersSheet
+        visible={membersOpen}
+        members={state.members}
+        onClose={() => setMembersOpen(false)}
+      />
+
       {panel === 'stickers' ? (
         <StickerKeyboard
           onPick={(code) => {
@@ -439,6 +450,7 @@ const styles = StyleSheet.create({
     paddingLeft: 4,
   },
   senderRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  memberCount: { color: rgb(color.accent), fontSize: text.meta, marginTop: 2 },
   forwardTag: { flexShrink: 1, color: rgb(color.fgSubtle), fontSize: 11 },
   // 时间靠右，与上游「作者 · 转发 · 时间」的顺序一致
   time: {

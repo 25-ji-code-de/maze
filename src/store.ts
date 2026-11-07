@@ -5,6 +5,7 @@
  */
 
 import type { OutboxItem, StoredMessage } from './db';
+import type { Member } from './sekai/presence';
 
 export type Status = 'idle' | 'connecting' | 'online' | 'offline' | 'auth_failed';
 export type UpstreamState = 'up' | 'down' | 'unknown';
@@ -26,6 +27,8 @@ export type ChatState = {
   mentions: Record<string, number>;
   /** 中继身份（= 上游昵称），判断 @ 用 */
   identity: string;
+  /** 当前房间的在线成员（服务端按 joined/quit/profile 逐个推，我们自己维护） */
+  members: Member[];
 };
 
 const initialState: ChatState = {
@@ -39,6 +42,7 @@ const initialState: ChatState = {
   unread: {},
   mentions: {},
   identity: '',
+  members: [],
 };
 
 type Listener = () => void;
