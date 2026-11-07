@@ -169,6 +169,21 @@ export function buildMultiLineToken(
   return `${headLine}${body}${tailClose}`;
 }
 
+/**
+ * 插入面板用的常用文字色（不带 `#`，与 §4.1 描述值的写法一致）。
+ * 这组是按深色底挑的，个别偏暗的会经亮度补光自动提亮。
+ */
+export const colorHexChoices = [
+  'ff5555',
+  'ffb86c',
+  'f1fa8c',
+  '50fa7b',
+  '8be9fd',
+  'bd93f9',
+  'ff79c6',
+  'ffffff',
+] as const;
+
 // --- 上层的三个动作 ------------------------------------------------------
 
 /** `Format`：剧透 / 着色 / truecolor（§4.1）。正文有 `>` 时自动走 base64。 */

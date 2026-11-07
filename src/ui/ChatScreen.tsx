@@ -18,10 +18,12 @@ import { MESSAGE_MAX_LENGTH, type Settings } from '../config';
 import { listMessages, type StoredMessage } from '../db';
 import { chatClient } from '../net/client';
 import { isMentioned } from '../sekai/mention.ts';
+import { colorHexChoices, formatToken, replyToken } from '../sekai/compose';
 import { SekaiBody } from '../sekai/render';
+import { applySugar } from '../sekai/sugar';
 import { setViewingRoom } from '../notify';
 import { chatStore, type Status } from '../store';
-import { color, radius, rgb, text, weight } from './theme';
+import { color, radius, rgb, space, text, weight } from './theme';
 
 const STATUS_TEXT: Record<Status, string> = {
   idle: '未连接',
@@ -42,6 +44,13 @@ export function ChatScreen({
 }) {
   const state = useSyncExternalStore(chatStore.subscribe, chatStore.getState);
   const [draft, setDraft] = useState('');
+  /** 输入框选区：插入面板要按选区包裹，不能总往末尾塞 */
+  const [selection, setSelection] = useState({ start: 0, end: 0 });
+  /** 插入后要落到的光标位置；用完立刻放开控制权，别跟输入法抢 */
+  const [forcedCaret, setForcedCaret] = useState<{ start: number; end: number } | null>(null);
+  const [panel, setPanel] = useState<'none' | 'menu' | 'color' | 'stamp'>('none');
+  const [replyTo, setReplyTo] = useState<{ ts: number; sender: string; body: string } | null>(null);
+  const [error, setError] = useState('');
   const listRef = useRef<FlatList<StoredMessage> | null>(null);
   const room = state.activeRoom || settings.room;
 
@@ -103,11 +112,49 @@ export function ChatScreen({
     };
   }, [room]);
 
+  /** 在光标/选区处插入文字，并把光标放到指定位置。 */
+  const insert = (text: string, caretBack = 0) => {
+    const start = Math.min(selection.start, selection.end);
+    const end = Math.max(selection.start, selection.end);
+    const next = draft.slice(0, start) + text + draft.slice(end);
+    const caret = Math.min(start + text.length - caretBack, MESSAGE_MAX_LENGTH);
+    setDraft(next.slice(0, MESSAGE_MAX_LENGTH));
+    setForcedCaret({ start: caret, end: caret });
+    setPanel('none');
+    setError('');
+  };
+
+  /** 用前后缀把选区包起来；没有选区就把光标夹在中间。 */
+  const wrap = (prefix: string, suffix: string) => {
+    const start = Math.min(selection.start, selection.end);
+    const end = Math.max(selection.start, selection.end);
+    const inner = draft.slice(start, end);
+    if (!inner) {
+      insert(prefix + suffix, suffix.length);
+      return;
+    }
+    insert(prefix + inner + suffix);
+  };
+
   const send = () => {
     const body = draft.trim();
     if (!body) return;
+
+    // ① 语法糖：||剧透|| → Format、[stamp0042] → Stamp（预算内才转）
+    // ② 回复引用：引用 token 放最前面（规范 §4.5 的单行形态）
+    const sugared = applySugar(body);
+    const payload = replyTo ? `${replyToken(replyTo.ts)} ${sugared}` : sugared;
+
+    if (payload.length > MESSAGE_MAX_LENGTH) {
+      setError(`转换后 ${payload.length} 字符，超过上限 ${MESSAGE_MAX_LENGTH}；可以先少用几个格式`);
+      return;
+    }
+
+    setError('');
+    setReplyTo(null);
     setDraft('');
-    void chatClient.send(body);
+    setForcedCaret(null);
+    void chatClient.send(payload);
     // 自己发完要能立刻看到：offset 0 就是最新，是精确位置，不存在估错的问题
     requestAnimationFrame(() => listRef.current?.scrollToOffset({ offset: 0, animated: false }));
   };
@@ -149,7 +196,12 @@ export function ChatScreen({
         renderItem={({ item }) => {
           const mine = isMentioned(item.body, state.identity);
           return (
-            <View
+            <Pressable
+              // 长按一条消息就当作「回复这条」：比在每行塞一个按钮干净
+              onLongPress={() =>
+                setReplyTo({ ts: item.ts, sender: item.sender || '未知', body: item.body })
+              }
+              delayLongPress={400}
               style={[
                 styles.row,
                 mine && styles.rowMentioned,
@@ -166,7 +218,7 @@ export function ChatScreen({
                 onJumpTo={jumpTo}
                 lookup={(ts) => byTs.get(ts)}
               />
-            </View>
+            </Pressable>
           );
         }}
         // 行高不固定，scrollToIndex 可能先失败：按平均高度估一个位置再重试一次
@@ -185,22 +237,112 @@ export function ChatScreen({
         <Text style={styles.pending}>{state.pending.length} 条待发送，等待中继确认…</Text>
       ) : null}
 
+      {replyTo ? (
+        <View style={styles.replyBar}>
+          <Text style={styles.replyBarText} numberOfLines={1}>
+            ↩ {replyTo.sender}：{replyTo.body.replace(/\s+/g, ' ').slice(0, 40)}
+          </Text>
+          <Pressable onPress={() => setReplyTo(null)} hitSlop={10}>
+            <Text style={styles.replyBarClose}>取消</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {error ? <Text style={styles.errorText}>{error}</Text> : null}
+
       {draft.length > MESSAGE_MAX_LENGTH - 56 ? (
         <Text style={styles.counter}>
           {draft.length} / {MESSAGE_MAX_LENGTH}
         </Text>
       ) : null}
 
+      {panel !== 'none' ? (
+        <View style={styles.panel}>
+          {panel === 'menu' ? (
+            <>
+              <Pressable style={styles.panelItem} onPress={() => wrap('||', '||')}>
+                <Text style={styles.panelItemText}>剧透</Text>
+              </Pressable>
+              <Pressable style={styles.panelItem} onPress={() => setPanel('color')}>
+                <Text style={styles.panelItemText}>颜色</Text>
+              </Pressable>
+              <Pressable style={styles.panelItem} onPress={() => setPanel('stamp')}>
+                <Text style={styles.panelItemText}>贴纸</Text>
+              </Pressable>
+              <Pressable style={styles.panelBack} onPress={() => setPanel('none')}>
+                <Text style={styles.panelItemText}>关闭</Text>
+              </Pressable>
+            </>
+          ) : null}
+
+          {panel === 'color' ? (
+            <>
+              {colorHexChoices.map((hex) => (
+                <Pressable
+                  key={hex}
+                  style={[styles.swatch, { backgroundColor: `#${hex}` }]}
+                  onPress={() => {
+                    // 有选区就用 formatToken 生成完整 token（会自动处理 base64 与预算），
+                    // 没选区就插一个空壳，光标停在正文位
+                    const start = Math.min(selection.start, selection.end);
+                    const end = Math.max(selection.start, selection.end);
+                    const inner = draft.slice(start, end);
+                    if (inner) insert(formatToken(inner, { color: hex }));
+                    else insert(formatToken('', { color: hex }), 1);
+                  }}
+                />
+              ))}
+              <Pressable style={styles.panelBack} onPress={() => setPanel('menu')}>
+                <Text style={styles.panelItemText}>返回</Text>
+              </Pressable>
+            </>
+          ) : null}
+
+          {panel === 'stamp' ? (
+            <>
+              {Array.from({ length: 8 }, (_, index) => index + 1).map((number) => {
+                const id = `stamp${String(number).padStart(4, '0')}`;
+                return (
+                  <Pressable
+                    key={id}
+                    style={styles.panelItem}
+                    onPress={() => insert(`[${id}]`)}
+                  >
+                    <Text style={styles.panelItemText}>{String(number).padStart(4, '0')}</Text>
+                  </Pressable>
+                );
+              })}
+              <Pressable style={styles.panelBack} onPress={() => setPanel('menu')}>
+                <Text style={styles.panelItemText}>返回</Text>
+              </Pressable>
+            </>
+          ) : null}
+        </View>
+      ) : null}
+
       <View style={styles.composer}>
+        <Pressable
+          style={styles.toolButton}
+          onPress={() => setPanel((previous) => (previous === 'none' ? 'menu' : 'none'))}
+          hitSlop={6}
+        >
+          <Text style={styles.toolButtonText}>{panel === 'none' ? '+' : '×'}</Text>
+        </Pressable>
         <TextInput
           style={styles.input}
           value={draft}
           onChangeText={setDraft}
-          placeholder="说点什么…"
+          placeholder="说点什么…（||剧透|| 与 [stamp0001] 发送时会自动变成 SEKAI v2）"
           placeholderTextColor={rgb(color.fgSubtle)}
           // 上游硬限 256 字符：这里直接拦住，别等发出去被服务端拒收
           maxLength={MESSAGE_MAX_LENGTH}
           multiline
+          // 插入后只控制一次光标位置，随后立刻放开，否则会和输入法抢
+          selection={forcedCaret ?? undefined}
+          onSelectionChange={(event) => {
+            setSelection(event.nativeEvent.selection);
+            if (forcedCaret) setForcedCaret(null);
+          }}
           onSubmitEditing={send}
         />
         <Pressable style={styles.sendButton} onPress={send}>
@@ -243,6 +385,45 @@ const styles = StyleSheet.create({
   self: { color: rgb(color.accent) },
   body: { color: rgb(color.fg), fontSize: 15, lineHeight: 21 },
   pending: { color: rgb(color.fgMuted), fontSize: 12, paddingHorizontal: 16, paddingBottom: 4 },
+  replyBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.md,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    backgroundColor: rgb(color.surfaceCard),
+  },
+  replyBarText: { flexShrink: 1, color: rgb(color.fgMuted), fontSize: 12 },
+  replyBarClose: { color: rgb(color.accent), fontSize: 12 },
+  errorText: { color: rgb(color.danger), fontSize: 12, paddingHorizontal: 16, paddingBottom: 4 },
+  panel: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: space.md,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    backgroundColor: rgb(color.surface),
+    borderTopWidth: 1,
+    borderTopColor: rgb(color.divider),
+  },
+  panelItem: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: radius.sm,
+    backgroundColor: rgb(color.surfaceSunken),
+  },
+  panelItemText: { color: rgb(color.fg), fontSize: 13 },
+  panelBack: { paddingHorizontal: 8, paddingVertical: 6 },
+  swatch: { width: 28, height: 28, borderRadius: radius.full },
+  toolButton: {
+    width: 36,
+    paddingVertical: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  toolButtonText: { color: rgb(color.accent), fontSize: 20, lineHeight: 22 },
   counter: {
     color: rgb(color.fgSubtle),
     fontSize: 11,
