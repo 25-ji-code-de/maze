@@ -13,8 +13,17 @@
  * 一路扫描 token，遇到块级就把手里攒的行内片段封成一个 <Text>。
  */
 
+import { Image as ExpoImage } from 'expo-image';
 import { type ReactNode, useMemo, useState } from 'react';
-import { Linking, type StyleProp, StyleSheet, Text, type TextStyle, View } from 'react-native';
+import {
+  Linking,
+  type StyleProp,
+  StyleSheet,
+  Text,
+  type TextStyle,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { color, font, rgb, space, text } from '../ui/theme';
 import { SekaiCode } from './components/SekaiCode';
 import { SekaiEmbed } from './components/SekaiEmbed';
@@ -25,6 +34,7 @@ import { SekaiStamp } from './components/SekaiStamp';
 import { textColor } from './color';
 import { groupTokens, singleStampIndex } from './group';
 import { type BlockNode, parseMarkdown, plainTextOf } from './markdown';
+import { type Sticker, peekIndex, resolveBracket } from './stickers';
 import { descBool, resolveResource } from './resolve';
 import { type SekaiToken, type Token, tokenize } from './tokenize';
 
@@ -71,17 +81,73 @@ function Spoiler({ text, render }: { text: string; render: () => ReactNode }) {
   );
 }
 
+/**
+ * 行内贴纸：`[分类_中文名]` 出现在句子中间时用这个。
+ * 尺寸比单贴纸小，跟文字排在一行。
+ */
+function InlineSticker({ sticker, size }: { sticker: Sticker; size: number }) {
+  return (
+    <ExpoImage
+      source={sticker.url}
+      style={{ width: size, height: size }}
+      contentFit="contain"
+      cachePolicy="memory-disk"
+      recyclingKey={sticker.code}
+      accessibilityLabel={sticker.label}
+    />
+  );
+}
+
+/** 整条消息只有一个贴纸时放大显示（与网页端 sticker-fixed 的行为一致）。 */
+function StickerBlock({ sticker, size }: { sticker: Sticker; size: number }) {
+  return (
+    <View style={styles.stickerBlock}>
+      <ExpoImage
+        source={sticker.url}
+        style={{ width: size, height: size }}
+        contentFit="contain"
+        cachePolicy="memory-disk"
+        recyclingKey={sticker.code}
+        accessibilityLabel={sticker.label}
+      />
+    </View>
+  );
+}
+
+const BRACKET = /\[([^\]]+)\]/g;
+
+/** 把一段纯文本按 `[...]` 切开，能解析成贴纸的换成图片，其余保持文字。 */
+function splitStickers(value: string, keyPrefix: string, size: number): ReactNode[] {
+  const index = peekIndex();
+  if (!index.all.length || !value.includes('[')) return [value];
+
+  const out: ReactNode[] = [];
+  let cursor = 0;
+  BRACKET.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = BRACKET.exec(value)) !== null) {
+    const sticker = resolveBracket(match[1], index);
+    if (!sticker) continue; // 不是贴纸：整段留着当文字
+    if (match.index > cursor) out.push(value.slice(cursor, match.index));
+    out.push(<InlineSticker key={`${keyPrefix}-st-${match.index}`} sticker={sticker} size={size} />);
+    cursor = match.index + match[0].length;
+  }
+  if (!out.length) return [value];
+  if (cursor < value.length) out.push(value.slice(cursor));
+  return out;
+}
+
 function openUrl(url: string): void {
   if (!/^https?:\/\//i.test(url)) return;
   void Linking.openURL(url).catch(() => undefined);
 }
 
-function renderNodes(nodes: BlockNode[], keyPrefix: string): ReactNode[] {
+function renderNodes(nodes: BlockNode[], keyPrefix: string, inlineStickerSize: number): ReactNode[] {
   return nodes.map((node, index) => {
     const key = `${keyPrefix}-${index}`;
     switch (node.type) {
       case 'text':
-        return <Text key={key}>{node.value}</Text>;
+        return <Text key={key}>{splitStickers(node.value, key, inlineStickerSize)}</Text>;
       case 'break':
         return <Text key={key}>{'\n'}</Text>;
       case 'code':
@@ -99,19 +165,19 @@ function renderNodes(nodes: BlockNode[], keyPrefix: string): ReactNode[] {
       case 'bold':
         return (
           <Text key={key} style={styles.bold}>
-            {renderNodes(node.children, key)}
+            {renderNodes(node.children, key, inlineStickerSize)}
           </Text>
         );
       case 'italic':
         return (
           <Text key={key} style={styles.italic}>
-            {renderNodes(node.children, key)}
+            {renderNodes(node.children, key, inlineStickerSize)}
           </Text>
         );
       case 'strike':
         return (
           <Text key={key} style={styles.strike}>
-            {renderNodes(node.children, key)}
+            {renderNodes(node.children, key, inlineStickerSize)}
           </Text>
         );
       case 'spoiler':
@@ -119,7 +185,7 @@ function renderNodes(nodes: BlockNode[], keyPrefix: string): ReactNode[] {
           <Spoiler
             key={key}
             text={plainTextOf([node])}
-            render={() => renderNodes(node.children, key)}
+            render={() => renderNodes(node.children, key, inlineStickerSize)}
           />
         );
       case 'quote':
@@ -127,7 +193,7 @@ function renderNodes(nodes: BlockNode[], keyPrefix: string): ReactNode[] {
         return (
           <Text key={key} style={styles.quote}>
             {'▏ '}
-            {renderNodes(node.children, key)}
+            {renderNodes(node.children, key, inlineStickerSize)}
           </Text>
         );
       default:
@@ -136,8 +202,8 @@ function renderNodes(nodes: BlockNode[], keyPrefix: string): ReactNode[] {
   });
 }
 
-function inlineNodesOf(value: string, keyPrefix: string): ReactNode[] {
-  return renderNodes(parseMarkdown(value), keyPrefix);
+function inlineNodesOf(value: string, keyPrefix: string, size: number): ReactNode[] {
+  return renderNodes(parseMarkdown(value), keyPrefix, size);
 }
 
 /** `<color=…>` 的文字样式：补光后的颜色 + 一圈同色微光（上游 renderColor）。 */
@@ -230,8 +296,8 @@ function renderFormatted(sekai: SekaiToken, key: string) {
   );
 }
 
-function renderInlineToken(token: Token, index: number): ReactNode {
-  if (token.type === 'text') return inlineNodesOf(token.content, `text-${index}`);
+function renderInlineToken(token: Token, index: number, inlineStickerSize: number): ReactNode {
+  if (token.type === 'text') return inlineNodesOf(token.content, `text-${index}`, inlineStickerSize);
   const sekai = token as SekaiToken;
   const key = `tok-${index}`;
 
@@ -356,16 +422,30 @@ export function SekaiBody({
   lookup?: ReplyLookup;
   onJumpTo?: (ts: number) => void;
 }) {
+  const { width } = useWindowDimensions();
+  // 行内贴纸跟着文字走，单贴纸放大；窄屏用网页端那一档小尺寸
+  const inlineSize = width <= 480 ? 48 : 60;
+  const singleSize = width <= 480 ? 84 : 120;
+
   const tokens = useMemo(() => tokenize(body), [body]);
   const single = useMemo(() => singleStampIndex(tokens) !== null, [tokens]);
   const groups = useMemo(() => groupTokens(tokens), [tokens]);
+
+  // 整条消息就是一个 `[分类_中文名]` 时，按单贴纸放大显示
+  const singleBracket = useMemo(() => {
+    const trimmed = body.trim();
+    const match = /^\[([^\]]+)\]$/.exec(trimmed);
+    return match ? resolveBracket(match[1], peekIndex()) : null;
+  }, [body]);
+
+  if (singleBracket) return <StickerBlock sticker={singleBracket} size={singleSize} />;
 
   return (
     <View style={styles.container}>
       {groups.map((group, index) =>
         group.kind === 'inline' ? (
           <Text key={`g-${index}`} style={style}>
-            {group.tokens.map(renderInlineToken)}
+            {group.tokens.map((token, index) => renderInlineToken(token, index, inlineSize))}
           </Text>
         ) : (
           renderBlock(group.token, index, single, { lookup, onJumpTo })
@@ -404,5 +484,6 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     paddingHorizontal: 3,
   },
+  stickerBlock: { alignSelf: 'flex-start', marginVertical: space.xs },
   placeholder: { color: rgb(color.fgMuted), fontSize: text.lg, marginVertical: space.xxs },
 });
