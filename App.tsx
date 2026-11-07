@@ -12,6 +12,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { type Settings, isConfigured, loadSettings, normalizeRoom, saveSettings } from './src/config';
 import { chatClient, flushPendingReconnect } from './src/net/client';
 import { ensureNotificationPermission, setAppActive } from './src/notify';
+import * as nativeRelay from './modules/relay-service';
 import { BrandWordmark } from './src/ui/Brand';
 import { color, rgb } from './src/ui/theme';
 import { ChatScreen } from './src/ui/ChatScreen';
@@ -187,6 +188,13 @@ export default function App() {
     if (!settings) return;
 
     const handle = (url: string | null | undefined) => {
+      if (!url) return;
+      // SEKAI Pass 的包名深链回调：转交原生登录流程，别按房间/设置深链解析。
+      // 冷启动走 getInitialURL、热启动走 url 事件，都会到这里。
+      if (url.startsWith('uk.nightcord.mobile://')) {
+        nativeRelay.deliverLoginCallback(parseQuery(url.slice(url.indexOf('?') + 1) || ''));
+        return;
+      }
       const link = parseDeepLink(url);
       if (link.setup) void applySetup(link.setup);
       else if (link.room) void openRoom(link.room);

@@ -28,6 +28,7 @@ type NativeRelayModule = {
   beginLogin(): string;
   cancelLogin(): void;
   logout(): void;
+  deliverLoginCallback(query: Record<string, string>): boolean;
 };
 
 /** SEKAI Pass 登录态。凭据本身留在原生层，这里只有展示用的信息。 */
@@ -113,9 +114,10 @@ export function authState(): AuthState {
 }
 
 /**
- * 开始登录：原生会起本地回环监听（localhost:53682）并返回授权地址，
- * 拿系统浏览器打开即可。结果从 onAuth 事件回来。
- * @returns 授权地址；空串表示回环端口绑不上
+ * 开始登录：原生挂上深链回调（uk.nightcord.mobile://oauth/callback）并返回授权地址，
+ * 拿系统浏览器打开即可。浏览器授权后 IdP 302 回包名深链，MainActivity 拦截交给原生层。
+ * 结果从 onAuth 事件回来。
+ * @returns 授权地址；空串表示拿不到（比如没有 react context）
  */
 export function beginLogin(): string {
   return native ? native.beginLogin() : '';
@@ -123,6 +125,15 @@ export function beginLogin(): string {
 
 export function cancelLogin(): void {
   native?.cancelLogin();
+}
+
+/**
+ * 把包名深链的 query 转交给等待中的登录流程。
+ * App 的 Linking 收到 uk.nightcord.mobile://oauth/callback?code=... 后调用。
+ * @returns 是否被消费（false=没人等回调）
+ */
+export function deliverLoginCallback(query: Record<string, string>): boolean {
+  return native ? native.deliverLoginCallback(query) : false;
 }
 
 export function logout(): void {

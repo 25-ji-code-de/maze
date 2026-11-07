@@ -10,8 +10,9 @@
  * 所以凭据只能有一个持有者，而且必须在 JS 被挂起时也能刷新 —— 那就是原生层。
  * 这里只是"把系统浏览器打开、等结果回来"的一层薄壳。
  *
- * 回调形状：IdP 只接受 https 或 http://localhost，所以我们用手机本地回环
- * （http://localhost:53682/callback），不需要任何服务器参与登录。
+ * 回调形状：IdP 不认自定义 scheme，但接受包名写法，所以回调是
+ * 包名深链 uk.nightcord.mobile://oauth/callback，MainActivity 拦截后交给原生层，
+ * 不需要任何服务器参与登录。
  */
 
 import { Linking } from 'react-native';
@@ -20,7 +21,7 @@ import type { AuthState } from '../../modules/relay-service';
 
 export type { AuthState };
 
-/** 登录最多等这么久；超时就把回环监听撤掉。 */
+/** 登录最多等这么久；超时就把等待中的深链回调撤掉。 */
 const LOGIN_TIMEOUT_MS = 5 * 60_000;
 
 export const EMPTY_AUTH: AuthState = {
@@ -41,14 +42,15 @@ export function current(): AuthState {
 }
 
 /**
- * 走一遍授权：原生起回环监听 → 打开系统浏览器 → 浏览器回到 localhost → 换 token。
- * @throws 浏览器没回来、state 不匹配、端口占用等
+ * 走一遍授权：原生挂上深链回调 → 打开系统浏览器 → 浏览器被 IdP 302 回
+ * uk.nightcord.mobile://oauth/callback → MainActivity 拦截 → 换 token。
+ * @throws 浏览器没回来、state 不匹配等
  */
 export async function login(): Promise<AuthState> {
   if (!nativeRelay.isAvailable) throw new Error('当前环境没有原生模块，无法登录');
 
   const authorizeUrl = nativeRelay.beginLogin();
-  if (!authorizeUrl) throw new Error('本地回环端口 53682 绑不上（可能被别的进程占用）');
+  if (!authorizeUrl) throw new Error('拿不到授权地址');
 
   let settled = false;
   const result = new Promise<AuthState>((resolve, reject) => {

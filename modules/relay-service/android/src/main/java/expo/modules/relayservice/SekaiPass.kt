@@ -29,7 +29,12 @@ object SekaiPass {
   private const val TAG = "NightcordPass"
   private const val ISSUER = "https://id.nightcord.de5.net"
   private const val CLIENT_ID = "app_4KzPe6jetRqlb1JItEWxxoNK"
-  private const val REDIRECT_URI = "http://localhost:53682/callback"
+  /**
+   * 包名深链回调（Amia：IdP 不认自定义 scheme，但接受包名写法）。
+   * 浏览器授权后被系统送回来，MainActivity 拦截后交给 LoginCallbackBridge。
+   * 这个串必须在 IdP 侧给 CLIENT_ID 注册得一模一样。
+   */
+  private const val REDIRECT_URI = "uk.nightcord.mobile://oauth/callback"
   private const val SCOPE = "openid profile"
   /** 与网页端一致：过期前 5 分钟就当过期，别让上游先发现。 */
   private const val EXPIRY_MARGIN_MS = 5 * 60 * 1000L

@@ -3,7 +3,7 @@
     "name": "Nightcord",
     "slug": "nightcord-mobile",
     "version": "0.1.0",
-    "scheme": "nightcordapp",
+    "scheme": ["nightcordapp", "uk.nightcord.mobile"],
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#50476a",

@@ -35,7 +35,9 @@ class RelayServiceModule : Module() {
     Function("authState") { SekaiPass.state() }
 
     /**
-     * 开始登录：起本地回环监听，返回要在系统浏览器里打开的授权地址。
+     * 开始登录：返回要在系统浏览器里打开的授权地址。
+     * 浏览器授权后 IdP 302 到 uk.nightcord.mobile://oauth/callback，
+     * 系统按 intent-filter 拉起 App，JS 的 Linking 收到后经 deliverLoginCallback 回到这里。
      * 结果通过 onAuth 事件回来（{ok, message, state}）。
      */
     Function("beginLogin") {
@@ -43,7 +45,7 @@ class RelayServiceModule : Module() {
       SekaiPass.attach(context)
       val (verifier, challenge) = SekaiPass.createPkce()
       val expected = SekaiPass.createState()
-      val started = LoopbackLogin.start { query ->
+      LoginCallbackBridge.arm { query ->
         val code = query["code"]
         val returned = query["state"]
         val error = query["error"]
@@ -60,7 +62,7 @@ class RelayServiceModule : Module() {
               "message" to (error ?: if (code == null) "没有拿到授权码" else "state 不匹配，已忽略"),
             ),
           )
-          return@start
+          return@arm
         }
         android.util.Log.i("NightcordPass", "callback accepted, exchanging code (len=${code.length})")
         SekaiPass.exchangeCode(code, verifier) { ok, message ->
@@ -68,17 +70,21 @@ class RelayServiceModule : Module() {
           sendEvent("onAuth", mapOf("ok" to ok, "message" to message, "state" to SekaiPass.state()))
         }
       }
-      if (!started) {
-        sendEvent("onAuth", mapOf("ok" to false, "message" to "本地端口 53682 绑不上（可能被占用）"))
-        return@Function ""
-      }
       SekaiPass.authorizeUrl(expected, challenge)
     }
 
-    Function("cancelLogin") { LoopbackLogin.stop() }
+    Function("cancelLogin") { LoginCallbackBridge.disarm() }
+
+    /**
+     * JS 深链路由转发：App 的 Linking 收到 uk.nightcord.mobile:// 回调后
+     * 把 query 递进来。返回 true 表示被消费。
+     */
+    Function("deliverLoginCallback") { query: Map<String, String> ->
+      LoginCallbackBridge.deliver(query)
+    }
 
     Function("logout") {
-      LoopbackLogin.stop()
+      LoginCallbackBridge.disarm()
       SekaiPass.logout {
         sendEvent("onAuth", mapOf("ok" to true, "message" to "已登出", "state" to SekaiPass.state()))
       }

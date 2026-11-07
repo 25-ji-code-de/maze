@@ -89,7 +89,7 @@ Maze 处理敏感数据的方式，供审计与报告时参考：
 ## 🛡️ 现有措施
 
 - ✅ token 不出应用私有目录、不写日志
-- ✅ SEKAI Pass 走 PKCE + 本地回环回调，无第三方服务器参与
+- ✅ SEKAI Pass 走 PKCE + 包名深链回调（uk.nightcord.mobile://oauth/callback），无第三方服务器参与
 - ✅ 上游连接使用 WSS / HTTPS
 - ✅ 中继设备鉴权（deviceId:token）
 - ✅ 依赖锁定（package-lock.json）
