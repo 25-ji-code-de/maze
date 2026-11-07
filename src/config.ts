@@ -71,8 +71,8 @@ export function isConfigured(settings: Settings): boolean {
   return /^wss?:\/\//.test(settings.relayUrl) && parseAuth(settings.auth) !== null;
 }
 
-function randomGuestName(): string {
-  // 上游不校验重名，所以给个随机后缀，免得同一房间里一堆同名访客互相误判。
+/** 默认访客昵称。上游不校验重名，给个随机后缀免得一堆同名访客互相误判。 */
+export function randomGuestName(): string {
   return `旅人${Math.floor(1000 + Math.random() * 9000)}`;
 }
 

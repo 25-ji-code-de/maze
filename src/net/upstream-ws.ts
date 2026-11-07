@@ -196,8 +196,12 @@ export class UpstreamClient {
 
     this.nativeSubscriptions.push(
       nativeRelay.onFrame((raw, room) => {
+        if (__DEV__) console.log('[direct] frame', room, raw.slice(0, 160));
         const link = this.links.get(room);
-        if (!link) return;
+        if (!link) {
+          if (__DEV__) console.log('[direct] 未知房间的帧，丢弃', room);
+          return;
+        }
         link.lastFrameAt = Date.now();
         this.handleFrame(link, raw, true);
       }),
@@ -209,6 +213,7 @@ export class UpstreamClient {
     );
 
     chatStore.set({ status: 'connecting', detail: '' });
+    if (__DEV__) console.log('[direct] 交给原生服务', this.source, settings.rooms, settings.name.trim());
     nativeRelay.startUpstream(this.source, settings.rooms, settings.name.trim());
   }
 
@@ -391,14 +396,17 @@ export class UpstreamClient {
     }
 
     const user = frame.user as Profile | undefined;
-    if (user?.id) this.setProfile(user);
 
+    // 只有会话帧里的 profile 才是「我」：消息帧带的是发送者的 profile，
+    // 拿它去覆盖自己的身份会把所有人的消息都判成自己发的（真机踩过）。
     if (frame.type === 'session') {
+      if (user?.id) this.setProfile(user);
       link.guestExpiresAt = Number(frame.guestExpiresAt) || link.guestExpiresAt;
       return;
     }
 
     if (frame.ready) {
+      if (user?.id) this.setProfile(user);
       const firstSync = !link.ready;
       link.ready = true;
       link.guestRecoveries = 0;
@@ -421,6 +429,7 @@ export class UpstreamClient {
   }
 
   private handleCode(link: Link, code: string, error: string, nativeMode = false): void {
+    if (__DEV__) console.log('[direct] 服务端 code', code, error);
     switch (code) {
       case 'guest_session_required': {
         link.ready = false;
@@ -483,7 +492,11 @@ export class UpstreamClient {
     const self = !!user?.id && user.id === this.profile?.id;
     const sender = (user?.displayName || (typeof frame.name === 'string' ? frame.name : '')).trim();
 
-    const seq = await appendMessage(this.source, link.room, { ts, sender, body, self });
+    const seq = await appendMessage(this.source, link.room, { ts, sender, body, self }).catch((error) => {
+      if (__DEV__) console.log('[direct] 落库失败', String(error));
+      throw error;
+    });
+    if (__DEV__) console.log('[direct] 落库', link.room, seq, body.slice(0, 24));
     if (seq === null) {
       // 重放：库里已经有了，游标和未读都不该被推动
       if (self) await this.settleOutbox(link.room, body);

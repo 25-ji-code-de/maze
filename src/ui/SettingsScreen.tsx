@@ -14,6 +14,7 @@ import {
   isConfigured,
   normalizeRoom,
   parseAuth,
+  randomGuestName,
   saveSettings,
 } from '../config';
 import { chatClient } from '../net/client';
@@ -72,7 +73,13 @@ export function SettingsScreen({
           <Pressable
             key={value}
             style={[styles.modeButton, draft.mode === value && styles.modeActive]}
-            onPress={() => update({ mode: value })}
+            onPress={() =>
+              // 切到直连时补个默认昵称：老用户原本只有中继配置，昵称是空的
+              update({
+                mode: value,
+                ...(value === 'direct' && !draft.name.trim() ? { name: randomGuestName() } : {}),
+              })
+            }
           >
             <Text style={[styles.modeText, draft.mode === value && styles.modeTextActive]}>{label}</Text>
           </Pressable>

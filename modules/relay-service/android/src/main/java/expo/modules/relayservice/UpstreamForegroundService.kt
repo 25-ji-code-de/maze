@@ -316,16 +316,17 @@ class UpstreamForegroundService : Service() {
     }
 
     val user = frame.optJSONObject("user")
-    if (user != null) {
-      user.optString("id", "").takeIf { it.isNotEmpty() }?.let { selfId = it }
-    }
 
+    // 只有会话帧里的 profile 才是「我」。消息帧带的是发送者的 profile，
+    // 用它覆盖 selfId 会把别人的消息当成自己发的——既误判 self，也会吞掉通知。
     if (frame.optString("type") == "session") {
+      user?.optString("id", "")?.takeIf { it.isNotEmpty() }?.let { selfId = it }
       frame.optLong("guestExpiresAt", 0L).takeIf { it > 0 }?.let { cookieExpiresAt = it }
       return
     }
 
     if (frame.optBoolean("ready", false)) {
+      user?.optString("id", "")?.takeIf { it.isNotEmpty() }?.let { selfId = it }
       link.ready = true
       link.guestRecoveries = 0
       RelayBus.emitState("up")
@@ -373,8 +374,14 @@ class UpstreamForegroundService : Service() {
     }
   }
 
-  /** 只有不是自己发的、且不是正在看的房间才弹通知。 */
+  /**
+   * 只有不是自己发的、且不是正在看的房间才弹通知。
+   *
+   * ready 之前到的都是服务端重放的历史（最多 100 条）——不拦的话，第一次连上
+   * 这个房间会一次弹一百条通知，而 JS 侧的 backlog 判断对原生层不起作用。
+   */
   private fun maybeNotify(link: RoomLink, frame: JSONObject) {
+    if (!link.ready) return
     val user = frame.optJSONObject("user")
     val userId = user?.optString("id", "") ?: ""
     if (selfId != null && userId == selfId) return
