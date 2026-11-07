@@ -27,7 +27,13 @@ export function StickerSuggestions({
 
   return (
     <View style={styles.bar}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        // 不加这个，第一次点会被拿去收起键盘，得点两次才生效
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.row}
+      >
         {matches.map((sticker) => (
           <Pressable key={sticker.code} onPress={() => onPick(sticker)} style={styles.item}>
             <Image

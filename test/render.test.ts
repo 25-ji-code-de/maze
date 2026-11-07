@@ -84,3 +84,27 @@ test('贴纸尺寸取手机那一档', () => {
   assert.equal(stickerSize(400, false), 48);
   assert.equal(stickerSize(800, false), 60);
 });
+
+test('文本里的 [分类_中文名] 提升成块级贴纸，不再留在行内', async () => {
+  const { buildIndex } = await import('../src/sekai/stickers.ts');
+  const { buildGroups } = await import('../src/sekai/group.ts');
+  const index = buildIndex({ ick: { 好耶: 'haoye' } });
+
+  const groups = buildGroups(tokenize('看这个 [ick_好耶] 怎么样'), index);
+  assert.deepEqual(
+    groups.map((group) => group.kind),
+    ['inline', 'sticker', 'inline'],
+  );
+
+  // 索引里没有的方括号保持普通文字
+  const plain = buildGroups(tokenize('这是 [备注]'), index);
+  assert.deepEqual(plain.map((group) => group.kind), ['inline']);
+});
+
+test('索引为空时不动任何方括号（贴纸库还没加载/加载失败）', async () => {
+  const { buildIndex } = await import('../src/sekai/stickers.ts');
+  const { buildGroups } = await import('../src/sekai/group.ts');
+  const empty = buildIndex(null);
+  const groups = buildGroups(tokenize('[ick_好耶]'), empty);
+  assert.deepEqual(groups.map((group) => group.kind), ['inline']);
+});
