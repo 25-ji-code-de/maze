@@ -36,6 +36,7 @@ export function SekaiFiles({ payload, desc }: { payload: string; desc: FileDesc 
         url={url}
         title={desc.title || name}
         artist={desc.artist || ''}
+        album={desc.album || ''}
         duration={desc.duration}
         size={size}
       />
@@ -69,17 +70,20 @@ export function SekaiAudioCard({
   url,
   title,
   artist,
+  album,
   duration,
   size,
 }: {
   url: string;
   title: string;
   artist: string;
+  /** 规范 §4.4 的 album，只有音乐类型会带 */
+  album?: string;
   duration?: string;
   size?: string;
 }) {
   const durationLabel = formatTime(duration);
-  const subtitle = [artist, durationLabel || size].filter(Boolean).join(' · ');
+  const subtitle = [artist, album, durationLabel || size].filter(Boolean).join(' · ');
 
   return (
     <Pressable style={styles.audioCard} onPress={() => open(url)}>
