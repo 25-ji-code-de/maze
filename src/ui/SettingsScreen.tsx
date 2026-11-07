@@ -9,6 +9,7 @@ import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from
 import { type Settings, isConfigured, normalizeRoom, parseAuth, saveSettings } from '../config';
 import { ensureNotificationPermission, notifyMessage } from '../notify';
 import { relayClient } from '../net/relay-ws';
+import { alpha, color, radius, rgb } from './theme';
 
 export function SettingsScreen({
   settings,
@@ -54,7 +55,7 @@ export function SettingsScreen({
         value={draft.relayUrl}
         onChangeText={(value) => update({ relayUrl: value.trim() })}
         placeholder="wss://relay.example.com/v1/ws"
-        placeholderTextColor="#6f6786"
+        placeholderTextColor={rgb(color.fgSubtle)}
         autoCapitalize="none"
         autoCorrect={false}
       />
@@ -65,7 +66,7 @@ export function SettingsScreen({
         value={draft.auth}
         onChangeText={(value) => update({ auth: value.trim() })}
         placeholder="deviceId:token（由 relay 的 register.mjs 生成）"
-        placeholderTextColor="#6f6786"
+        placeholderTextColor={rgb(color.fgSubtle)}
         autoCapitalize="none"
         autoCorrect={false}
         secureTextEntry
@@ -80,7 +81,7 @@ export function SettingsScreen({
         value={draft.room}
         onChangeText={(value) => update({ room: value })}
         placeholder="nightcord-default"
-        placeholderTextColor="#6f6786"
+        placeholderTextColor={rgb(color.fgSubtle)}
         autoCapitalize="none"
         autoCorrect={false}
       />
@@ -151,44 +152,44 @@ export function SettingsScreen({
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#1b1726' },
+  root: { flex: 1, backgroundColor: rgb(color.canvas) },
   content: { padding: 20, gap: 8 },
   titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  title: { color: '#f2edff', fontSize: 20, fontWeight: '700', marginBottom: 8 },
-  back: { color: '#9d7fe8', fontSize: 14, marginBottom: 8 },
+  title: { color: rgb(color.fg), fontSize: 20, fontWeight: '700', marginBottom: 8 },
+  back: { color: rgb(color.accent), fontSize: 14, marginBottom: 8 },
   devButton: {
     marginTop: 12,
-    borderRadius: 10,
+    borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: '#4a4162',
+    borderColor: rgb(color.lineStrong, alpha.lineStrong),
     paddingVertical: 11,
     alignItems: 'center',
   },
-  devText: { color: '#a79bbd', fontSize: 13 },
-  label: { color: '#a79bbd', fontSize: 13, marginTop: 8 },
+  devText: { color: rgb(color.fgMuted), fontSize: 13 },
+  label: { color: rgb(color.fgMuted), fontSize: 13, marginTop: 8 },
   input: {
-    color: '#f2edff',
-    backgroundColor: '#241f33',
-    borderRadius: 10,
+    color: rgb(color.fg),
+    backgroundColor: rgb(color.surfaceSunken),
+    borderRadius: radius.md,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14,
   },
-  inputBad: { borderWidth: 1, borderColor: '#c0566a' },
-  hint: { color: '#7c7391', fontSize: 12, lineHeight: 17 },
-  hintBad: { color: '#e08a9b', fontSize: 12 },
+  inputBad: { borderWidth: 1, borderColor: rgb(color.danger) },
+  hint: { color: rgb(color.fgSubtle), fontSize: 12, lineHeight: 17 },
+  hintBad: { color: rgb(color.danger), fontSize: 12 },
   modeRow: { marginTop: 12, gap: 8 },
   modeGroup: { flexDirection: 'row', gap: 8 },
   modeButton: {
     flex: 1,
     paddingVertical: 10,
-    borderRadius: 10,
-    backgroundColor: '#241f33',
+    borderRadius: radius.md,
+    backgroundColor: rgb(color.surfaceSunken),
     alignItems: 'center',
   },
-  modeActive: { backgroundColor: '#7c6fac' },
-  modeText: { color: '#a79bbd', fontSize: 13 },
-  modeTextActive: { color: '#ffffff', fontWeight: '600' },
+  modeActive: { backgroundColor: rgb(color.accentFill) },
+  modeText: { color: rgb(color.fgMuted), fontSize: 13 },
+  modeTextActive: { color: rgb(color.fgOnAccent), fontWeight: '600' },
   switchRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -197,11 +198,11 @@ const styles = StyleSheet.create({
   },
   save: {
     marginTop: 20,
-    backgroundColor: '#7c6fac',
-    borderRadius: 10,
+    backgroundColor: rgb(color.accentFill),
+    borderRadius: radius.md,
     paddingVertical: 13,
     alignItems: 'center',
   },
-  saveText: { color: '#ffffff', fontWeight: '600', fontSize: 15 },
-  footnote: { color: '#6f6786', fontSize: 11, lineHeight: 16, marginTop: 18 },
+  saveText: { color: rgb(color.fgOnAccent), fontWeight: '600', fontSize: 15 },
+  footnote: { color: rgb(color.fgSubtle), fontSize: 11, lineHeight: 16, marginTop: 18 },
 });

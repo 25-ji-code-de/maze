@@ -9,6 +9,7 @@
 
 import { useMemo } from 'react';
 import { type StyleProp, StyleSheet, Text, type TextStyle } from 'react-native';
+import { color, font, rgb } from '../ui/theme';
 import { type SekaiToken, type Token, tokenize } from './tokenize';
 
 const INLINE_PATTERN = /(\*\*[^*]+\*\*|\*[^*]+\*|~~[^~]+~~|`[^`]+`)/g;
@@ -108,7 +109,7 @@ const styles = StyleSheet.create({
   bold: { fontWeight: '700' },
   italic: { fontStyle: 'italic' },
   strike: { textDecorationLine: 'line-through' },
-  code: { fontFamily: 'monospace' },
-  muted: { color: '#a79bbd' },
-  mention: { color: '#9d7fe8', fontWeight: '600' },
+  code: { fontFamily: font.mono },
+  muted: { color: rgb(color.fgMuted) },
+  mention: { color: rgb(color.accent), fontWeight: '600' },
 });

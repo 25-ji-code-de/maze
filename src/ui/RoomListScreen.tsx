@@ -17,6 +17,7 @@ import { normalizeRoom, type Settings } from '../config';
 import { relayClient } from '../net/relay-ws';
 import { chatStore, type Status } from '../store';
 import { BrandLogotype } from './Brand';
+import { color, radius, rgb } from './theme';
 import { useSyncExternalStore } from 'react';
 
 const STATUS_TEXT: Record<Status, string> = {
@@ -68,7 +69,7 @@ export function RoomListScreen({
     <View style={styles.root}>
       <View style={[styles.header, __DEV__ && styles.headerDevOffset]}>
         <View>
-          <BrandLogotype width={96} color="#f2edff" />
+          <BrandLogotype width={96} color={rgb(color.fg)} />
           <Text style={styles.status}>{statusLine}</Text>
         </View>
         <Pressable onPress={onOpenSettings} hitSlop={12}>
@@ -107,7 +108,7 @@ export function RoomListScreen({
           value={draft}
           onChangeText={setDraft}
           placeholder="加入房间，例如 nightcord-default"
-          placeholderTextColor="#7c7391"
+          placeholderTextColor={rgb(color.fgSubtle)}
           autoCapitalize="none"
           autoCorrect={false}
         />
@@ -121,7 +122,7 @@ export function RoomListScreen({
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#1b1726' },
+  root: { flex: 1, backgroundColor: rgb(color.canvas) },
   headerDevOffset: { paddingRight: 64 },
   header: {
     flexDirection: 'row',
@@ -130,12 +131,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: '#2c2540',
+    borderBottomColor: rgb(color.divider),
   },
-  status: { color: '#9c93b3', fontSize: 12, marginTop: 2 },
-  action: { color: '#9d7fe8', fontSize: 14 },
+  status: { color: rgb(color.fgMuted), fontSize: 12, marginTop: 2 },
+  action: { color: rgb(color.accent), fontSize: 14 },
   list: { paddingVertical: 8 },
-  empty: { color: '#7c7391', textAlign: 'center', marginTop: 40, fontSize: 13 },
+  empty: { color: rgb(color.fgSubtle), textAlign: 'center', marginTop: 40, fontSize: 13 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -143,36 +144,36 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 14,
   },
-  roomName: { color: '#f2edff', fontSize: 15, flex: 1 },
-  current: { color: '#6f6786', fontSize: 11 },
+  roomName: { color: rgb(color.fg), fontSize: 15, flex: 1 },
+  current: { color: rgb(color.fgSubtle), fontSize: 11 },
   badge: {
     minWidth: 20,
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: 10,
-    backgroundColor: '#7c6fac',
+    borderRadius: radius.full,
+    backgroundColor: rgb(color.accentFill),
     alignItems: 'center',
   },
-  badgeMention: { backgroundColor: '#c0566a' },
-  badgeText: { color: '#ffffff', fontSize: 11, fontWeight: '600' },
+  badgeMention: { backgroundColor: rgb(color.warning) },
+  badgeText: { color: rgb(color.fgOnAccent), fontSize: 11, fontWeight: '600' },
   composer: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     padding: 12,
     borderTopWidth: 1,
-    borderTopColor: '#2c2540',
+    borderTopColor: rgb(color.divider),
   },
   input: {
     flex: 1,
-    color: '#f2edff',
-    backgroundColor: '#241f33',
-    borderRadius: 10,
+    color: rgb(color.fg),
+    backgroundColor: rgb(color.surfaceSunken),
+    borderRadius: radius.md,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14,
   },
-  joinButton: { paddingHorizontal: 16, paddingVertical: 11, borderRadius: 10, backgroundColor: '#7c6fac' },
-  joinText: { color: '#ffffff', fontWeight: '600' },
-  error: { color: '#e08a9b', fontSize: 12, paddingHorizontal: 16, paddingBottom: 8 },
+  joinButton: { paddingHorizontal: 16, paddingVertical: 11, borderRadius: radius.md, backgroundColor: rgb(color.accentFill) },
+  joinText: { color: rgb(color.fgOnAccent), fontWeight: '600' },
+  error: { color: rgb(color.danger), fontSize: 12, paddingHorizontal: 16, paddingBottom: 8 },
 });

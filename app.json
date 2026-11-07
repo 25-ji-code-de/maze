@@ -6,6 +6,7 @@
     "scheme": "nightcordapp",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
+    "backgroundColor": "#50476a",
     "newArchEnabled": true,
     "icon": "./assets/icon.png",
     "android": {

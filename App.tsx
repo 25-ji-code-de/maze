@@ -13,6 +13,7 @@ import { type Settings, isConfigured, loadSettings, normalizeRoom, saveSettings 
 import { relayClient } from './src/net/relay-ws';
 import { ensureNotificationPermission, setAppActive } from './src/notify';
 import { BrandWordmark } from './src/ui/Brand';
+import { color, rgb } from './src/ui/theme';
 import { ChatScreen } from './src/ui/ChatScreen';
 import { RoomListScreen } from './src/ui/RoomListScreen';
 import { SettingsScreen } from './src/ui/SettingsScreen';
@@ -189,7 +190,7 @@ export default function App() {
       <SafeAreaProvider>
         <SafeAreaView style={styles.loading}>
           <StatusBar style="light" />
-          <BrandWordmark width={200} color="#9d7fe8" />
+          <BrandWordmark width={200} color={rgb(color.accent)} />
         </SafeAreaView>
       </SafeAreaProvider>
     );
@@ -229,6 +230,6 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#1b1726' },
-  loading: { flex: 1, backgroundColor: '#1b1726', alignItems: 'center', justifyContent: 'center' },
+  root: { flex: 1, backgroundColor: rgb(color.canvas) },
+  loading: { flex: 1, backgroundColor: rgb(color.canvas), alignItems: 'center', justifyContent: 'center' },
 });

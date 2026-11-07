@@ -21,6 +21,7 @@ import { isMentioned } from '../sekai/mention.ts';
 import { SekaiText } from '../sekai/render';
 import { setViewingRoom } from '../notify';
 import { chatStore, type Status } from '../store';
+import { color, radius, rgb, text, weight } from './theme';
 
 const STATUS_TEXT: Record<Status, string> = {
   idle: '未连接',
@@ -140,7 +141,7 @@ export function ChatScreen({
           value={draft}
           onChangeText={setDraft}
           placeholder="说点什么…"
-          placeholderTextColor="#7c7391"
+          placeholderTextColor={rgb(color.fgSubtle)}
           multiline
           onSubmitEditing={send}
         />
@@ -153,7 +154,7 @@ export function ChatScreen({
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#1b1726' },
+  root: { flex: 1, backgroundColor: rgb(color.canvas) },
   headerDevOffset: { paddingRight: 64 },
   header: {
     flexDirection: 'row',
@@ -162,36 +163,41 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: '#2c2540',
+    borderBottomColor: rgb(color.divider),
   },
   headerLeft: { flex: 1 },
-  back: { color: '#9d7fe8', fontSize: 13, marginBottom: 4 },
-  room: { color: '#f2edff', fontSize: 16, fontWeight: '600' },
-  status: { color: '#9c93b3', fontSize: 12, marginTop: 2 },
-  action: { color: '#9d7fe8', fontSize: 14 },
+  back: { color: rgb(color.accent), fontSize: 13, marginBottom: 4 },
+  room: { color: rgb(color.fg), fontSize: text.lg, fontWeight: weight.semibold },
+  status: { color: rgb(color.fgMuted), fontSize: 12, marginTop: 2 },
+  action: { color: rgb(color.accent), fontSize: 14 },
   list: { paddingHorizontal: 16, paddingVertical: 12, gap: 10 },
-  row: { gap: 2, paddingVertical: 2, paddingHorizontal: 6, marginHorizontal: -6, borderRadius: 6 },
-  rowMentioned: { backgroundColor: 'rgba(124, 111, 172, 0.18)' },
+  row: { gap: 2, paddingVertical: 2, paddingHorizontal: 6, marginHorizontal: -6, borderRadius: radius.sm },
+  rowMentioned: {
+    backgroundColor: rgb(color.warning, 0.1),
+    borderLeftWidth: 2,
+    borderLeftColor: rgb(color.warning),
+    paddingLeft: 4,
+  },
   senderRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  mentionTag: { color: '#c9a7ff', fontSize: 11, fontWeight: '700' },
-  sender: { color: '#a79bbd', fontSize: 12 },
-  self: { color: '#9d7fe8' },
-  body: { color: '#f2edff', fontSize: 15, lineHeight: 21 },
-  pending: { color: '#9c93b3', fontSize: 12, paddingHorizontal: 16, paddingBottom: 4 },
+  mentionTag: { color: rgb(color.warning), fontSize: 11, fontWeight: '700' },
+  sender: { color: rgb(color.fgMuted), fontSize: 12 },
+  self: { color: rgb(color.accent) },
+  body: { color: rgb(color.fg), fontSize: 15, lineHeight: 21 },
+  pending: { color: rgb(color.fgMuted), fontSize: 12, paddingHorizontal: 16, paddingBottom: 4 },
   composer: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: 8,
     padding: 12,
     borderTopWidth: 1,
-    borderTopColor: '#2c2540',
+    borderTopColor: rgb(color.divider),
   },
   input: {
     flex: 1,
     maxHeight: 120,
-    color: '#f2edff',
-    backgroundColor: '#241f33',
-    borderRadius: 10,
+    color: rgb(color.fg),
+    backgroundColor: rgb(color.surfaceSunken),
+    borderRadius: radius.md,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 15,
@@ -199,8 +205,8 @@ const styles = StyleSheet.create({
   sendButton: {
     paddingHorizontal: 16,
     paddingVertical: 11,
-    borderRadius: 10,
-    backgroundColor: '#7c6fac',
+    borderRadius: radius.md,
+    backgroundColor: rgb(color.accentFill),
   },
-  sendText: { color: '#ffffff', fontWeight: '600' },
+  sendText: { color: rgb(color.fgOnAccent), fontWeight: '600' },
 });
