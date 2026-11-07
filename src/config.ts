@@ -57,8 +57,8 @@ export function parseAuth(auth: string): { deviceId: string; token: string } | n
   return { deviceId: auth.slice(0, index), token: auth.slice(index + 1) };
 }
 
-/** 上游正文上限（backend/src/chat.ts 里超过 256 字符直接拒收）。 */
-export const MESSAGE_MAX_LENGTH = 256;
+/** 上游正文上限；真值在 limits.ts（那边不依赖任何东西，便于单测）。 */
+export { MESSAGE_MAX_LENGTH } from './limits';
 
 /** 访客昵称的长度上下限，与上游 `Name must contain 1 to 32 characters.` 对齐。 */
 export const NAME_MAX_LENGTH = 32;
