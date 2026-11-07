@@ -408,6 +408,13 @@ export class UpstreamClient {
     if (frame.type === 'session') {
       if (user?.id) this.setProfile(user);
       link.guestExpiresAt = Number(frame.guestExpiresAt) || link.guestExpiresAt;
+      // 同一条 socket 上换 token 之后，服务端回的是新的 session 帧而不是 ready。
+      // 这时候要重发之前被 auth_required 打回的那条——先清掉「已交出」记录，
+      // 否则它会被当成已投递而永远留在待发队列里。
+      if (link.ready) {
+        this.handedOff.clear();
+        this.flushOutbox(link.room);
+      }
       return;
     }
 
