@@ -101,6 +101,8 @@ export default function App() {
       const rooms = current.rooms.includes(room) ? current.rooms : [...current.rooms, room];
       const next: Settings = {
         ...current,
+        // 带了 relay 参数就是明确要切到中继模式；不带上游地址的话沿用当前模式
+        mode: setup.relayUrl ? 'relay' : current.mode,
         relayUrl: setup.relayUrl ?? current.relayUrl,
         auth: setup.auth ?? current.auth,
         room,

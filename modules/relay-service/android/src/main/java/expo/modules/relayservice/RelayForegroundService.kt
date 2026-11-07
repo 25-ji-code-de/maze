@@ -299,13 +299,14 @@ class RelayForegroundService : Service() {
 
   private fun notifyMessage(room: String, seq: Long, sender: String, body: String) {
     ensureChannels()
+    val notificationId = (room.hashCode() * 31 + seq).toInt()
     val intent = Intent(Intent.ACTION_VIEW, Uri.parse("nightcordapp://room/$room?seq=$seq")).apply {
       setPackage(packageName)
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     }
     val pending = PendingIntent.getActivity(
       this,
-      (room.hashCode() * 31 + seq).toInt(),
+      notificationId,
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
@@ -322,8 +323,12 @@ class RelayForegroundService : Service() {
       .build()
 
     try {
-      getSystemService(NotificationManager::class.java)
-        ?.notify((room.hashCode() * 31 + seq).toInt(), notification)
+      val manager = getSystemService(NotificationManager::class.java)
+      manager?.notify(notificationId, notification)
+      // 只 setGroup 不发 summary，系统不会折叠（每条消息一张卡片刷满通知栏）。
+      // 每条消息后更新该房间的折叠卡片，把整组收进一张。
+      val lines = MessageNotifier.push(room, notificationId, sender, body)
+      MessageNotifier.notifySummary(this, room, lines, MESSAGES_CHANNEL, smallIcon())
     } catch (e: SecurityException) {
       Log.w(TAG, "no permission to notify: ${e.message}")
     }

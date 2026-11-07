@@ -706,7 +706,12 @@ class UpstreamForegroundService : Service() {
       .build()
 
     try {
-      getSystemService(NotificationManager::class.java)?.notify(notificationId, notification)
+      val manager = getSystemService(NotificationManager::class.java)
+      manager?.notify(notificationId, notification)
+      // 只 setGroup 不发 summary，系统不会折叠（每条消息一张卡片刷满通知栏）。
+      // 每条消息后更新该房间的折叠卡片，把整组收进一张。
+      val lines = MessageNotifier.push(room, notificationId, sender, body)
+      MessageNotifier.notifySummary(this, room, lines, MESSAGES_CHANNEL, smallIcon())
     } catch (e: SecurityException) {
       Log.w(TAG, "no permission to notify: ${e.message}")
     }

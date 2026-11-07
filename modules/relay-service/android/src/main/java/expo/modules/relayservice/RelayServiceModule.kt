@@ -131,6 +131,10 @@ class RelayServiceModule : Module() {
       RelayForegroundService.viewingRoom = room
       UpstreamForegroundService.appActive = active
       UpstreamForegroundService.viewingRoom = room
+      // 进了房间就清掉该房间积下的通知（子通知 + 折叠卡片），不然看完回来通知栏还挂着。
+      if (active && room != null) {
+        appContext.reactContext?.let { MessageNotifier.clear(it, room) }
+      }
     }
   }
 }

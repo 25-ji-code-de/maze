@@ -31,6 +31,7 @@ npx expo export --platform android --output-dir /tmp/nc-export   # 打包验证
 | **点通知回房间** | **通过**：`nightcordapp://room/<room>?seq=<n>` 直接进 `nightcord-test` 并滚到底，@ 到的消息带 `@你` 高亮 |
 | 前台服务常驻通知 | 通过：`isForeground=true`, `foregroundId=1001`, `foregroundServiceType=dataSync` |
 | 中继重启后自动重连（原生） | 通过：服务指数退避重连并重新 `sub` |
+| **通知按房间折叠成组** | **通过**：连续消息折叠为一张 group summary 卡片（角标计数，InboxStyle 展开），点进房间后该房间子通知与折叠卡片一并清除（2026-11-07，dev build） |
 
 ## 未验证
 
