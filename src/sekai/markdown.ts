@@ -133,6 +133,17 @@ function parseInline(text: string, depth: number): InlineNode[] {
   return nodes;
 }
 
+/** 把行内 AST 压回纯文本，遮剧透时按它的长度铺色块。 */
+export function plainTextOf(nodes: BlockNode[]): string {
+  let out = '';
+  for (const node of nodes) {
+    if (node.type === 'text' || node.type === 'code' || node.type === 'link') out += node.value;
+    else if (node.type === 'break') out += ' ';
+    else out += plainTextOf(node.children);
+  }
+  return out;
+}
+
 const QUOTE = /^>\s+(.*)$/;
 
 /**
@@ -152,9 +163,10 @@ export function parseMarkdown(text: string): BlockNode[] {
       const inline = parseInline(line, 0);
       if (inline.length) blocks.push(...inline);
     }
-    // 引用块后面不补换行：上游会把 `</blockquote>\n` 的换行删掉
+    // 上游把引用块渲染成块级 <blockquote> 并吃掉紧随的换行；RN 里引用只能行内表示，
+    // 所以这里反过来：引用块后面补一个换行，否则引用会和下一行粘在一起。
     const nextIsQuote = index + 1 < lines.length && QUOTE.test(lines[index + 1]);
-    if (index + 1 < lines.length && !quote && !nextIsQuote) {
+    if (index + 1 < lines.length && !nextIsQuote) {
       blocks.push({ type: 'break' });
     }
   }

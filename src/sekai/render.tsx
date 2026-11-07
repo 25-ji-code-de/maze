@@ -24,7 +24,7 @@ import { SekaiReply, type ReplyLookup } from './components/SekaiReply';
 import { SekaiStamp } from './components/SekaiStamp';
 import { textColor } from './color';
 import { groupTokens, singleStampIndex } from './group';
-import { type BlockNode, parseMarkdown } from './markdown';
+import { type BlockNode, parseMarkdown, plainTextOf } from './markdown';
 import { descBool, resolveResource } from './resolve';
 import { type SekaiToken, type Token, tokenize } from './tokenize';
 
@@ -50,16 +50,24 @@ const RENDERER = {
 
 // --- 行内 ---------------------------------------------------------------
 
-/** 剧透片段：遮着的时候字是透明的，点一下揭开。 */
-function Spoiler({ children }: { children: ReactNode }) {
+/**
+ * 剧透片段：没揭开之前**根本不渲染内容**，只铺一条等长色块。
+ *
+ * 试过两条更"聪明"的路，真机上都漏字：`color: transparent` 会被外层正文的
+ * 颜色盖回来，`opacity: 0` 对嵌套 <Text> 根本不生效（RN 的嵌套文本是
+ * attributed string 的 span，只认 color/weight/background 这类字符级样式）。
+ * 所以这里退回最朴素的做法：按纯文本长度铺满不换行空格，内容压根不进树。
+ */
+function Spoiler({ text, render }: { text: string; render: () => ReactNode }) {
   const [revealed, setRevealed] = useState(false);
+  const width = Math.min(40, Math.max(2, text.replace(/\s+/g, '').length));
   return (
     <Text
       style={revealed ? styles.spoilerRevealed : styles.spoilerHidden}
       onPress={() => setRevealed((previous) => !previous)}
       suppressHighlighting
     >
-      {children}
+      {revealed ? render() : '\u00A0'.repeat(width)}
     </Text>
   );
 }
@@ -108,7 +116,13 @@ function renderNodes(nodes: BlockNode[], keyPrefix: string): ReactNode[] {
           </Text>
         );
       case 'spoiler':
-        return <Spoiler key={key}>{renderNodes(node.children, key)}</Spoiler>;
+        return (
+          <Spoiler
+            key={key}
+            text={plainTextOf([node])}
+            render={() => renderNodes(node.children, key)}
+          />
+        );
       case 'quote':
         // RN 里没法在 <Text> 中放块级引用，退一行式：竖线 + 斜体次要色
         return (
@@ -204,12 +218,17 @@ function renderFormatted(sekai: SekaiToken, key: string) {
 
   const spoiler = descBool(sekai.desc, 'spoiler');
   const preserve = descBool(sekai.desc, 'preserve');
-  const inner = sekai.desc.color ? (
-    <Text style={colorStyle(sekai.desc.color, preserve)}>{content}</Text>
+  const inner = () =>
+    sekai.desc.color ? (
+      <Text style={colorStyle(sekai.desc.color, preserve)}>{content}</Text>
+    ) : (
+      <Text>{content}</Text>
+    );
+  return spoiler ? (
+    <Spoiler key={key} text={content} render={inner} />
   ) : (
-    <Text>{content}</Text>
+    <Text key={key}>{inner()}</Text>
   );
-  return spoiler ? <Spoiler key={key}>{inner}</Spoiler> : <Text key={key}>{inner}</Text>;
 }
 
 function renderInlineToken(token: Token, index: number): ReactNode {
@@ -376,7 +395,6 @@ const styles = StyleSheet.create({
   mention: { fontWeight: '600', borderRadius: 4, paddingHorizontal: 4 },
   spoilerHidden: {
     backgroundColor: RENDERER.spoilerVeil,
-    color: 'transparent',
     borderRadius: 4,
     paddingHorizontal: 3,
   },
