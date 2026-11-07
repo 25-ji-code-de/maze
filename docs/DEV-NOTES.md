@@ -1,0 +1,34 @@
+# Maze 开发笔记
+
+开发过程中踩过的坑、做过的取舍、以及和最初计划的偏差。不是用户文档，是写给（未来的）维护者看的杂记。
+
+## 本地构建
+
+环境已在本机配好：**JDK 17**（`/usr/lib/jvm/java-17-openjdk`）、**Android SDK**（`~/Android/Sdk`，platform 34/36.1/37.0）、**NDK 27.1.12297006**、**Gradle 9.4.1**。
+
+```bash
+./scripts/android.sh          # = npx expo run:android（Metro + 安装 + 启动）
+./scripts/android.sh build    # 只打 debug APK（android/app/build/outputs/apk/debug/）
+./scripts/android.sh install  # 只安装到已连接设备
+```
+
+脚本会固定 `JAVA_HOME`/`ANDROID_HOME`——本机默认 JDK 是 27，Gradle 会直接拒绝运行。
+
+**首次构建实测**：7 分钟；磁盘占用 NDK 2.0G + `~/.gradle` 4.1G + 构建产物 1.4G。
+
+默认只打 **arm64-v8a**（真机就是它），debug APK **49MB**；打全架构是 153MB，
+其中 ~104MB 是手机的 x86 模拟器库。需要全架构时 `ANDROID_ALL_ABIS=1 ./scripts/android.sh build`。
+
+## 这个网络环境下的坑
+
+- **GitHub 不可达**，而 Gradle 分发包的下载会 307 重定向到 GitHub。已经手工把 `gradle-9.4.1-bin.zip` 从腾讯云镜像灌进 `~/.gradle/wrapper/dists/`，换机器时要么挂代理，要么照做。
+- **Maven Central / dl.google.com 时通时断**（`Remote host terminated the handshake`）。`scripts/android.sh build|install` 会挂上 `scripts/gradle-mirrors.gradle` 走阿里云镜像；也可以给 Gradle 传代理：
+  `GRADLE_OPTS="-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=10808 -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=10808"`。
+- **NDK 是硬需求**：`newArchEnabled=false` 也照样要，配置阶段就会报 `[CXX1101]`。
+
+## 与计划的偏差
+
+计划里写的是 `expo-router`，实现改成「单屏状态切换 + `Linking` 处理深链」。
+理由：expo-router 会拖进 `react-native-screens`/`reanimated`/`gesture-handler`
+一整套 peer 依赖，而 v1 只有两个界面、一个深链入口，收益不抵版本风险。
+后续要加多房间列表时再引入路由。

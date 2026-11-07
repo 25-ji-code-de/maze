@@ -48,8 +48,10 @@ this.onSendMessage(`[${data.user}]${cleanContent}`);   // 例如 [Nako]……
 
 - **不要**把消息归属给 AI：它就是发送者本人的消息。`self` 判定、未读、@我、通知规则全部按人类算。
 - **不要**让 `[人设名]` 被贴纸/mention 逻辑吃掉。`Nako` / `Asagi` / `Miku` 这些名字目前
-  不在贴纸索引里（27 个分类 644 张，逐个查过），所以现有的 `resolveBracket` 不会误吞；
+  不在贴纸索引里，所以现有的 `resolveBracket` 不会误吞；
   但**如果以后索引里出现同名标签**，要在这里单独挡一道。
+  （贴纸索引已增长：初版记录 27 分类 644 张，2026-11-07 复核为 **27 分类 878 张**，
+  逐个人设名核对仍无同名标签。来源 `sticker.nightcord.de5.net/autocomplete.json`。）
 - 「AI 感」只能做**纯展示**，Maze 已经这么做（`src/sekai/personas.ts`）：
   正文以 `[人设名]` 开头且命中上游 `AI_PERSONAS` 名单（Nako / Asagi / Miku / 汤川唯）时，
   作者显示人设名、后面挂「由 <发送者> 转发」，正文去掉前缀。
