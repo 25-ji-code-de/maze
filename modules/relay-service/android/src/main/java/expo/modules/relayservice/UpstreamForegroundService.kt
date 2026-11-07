@@ -104,6 +104,8 @@ class UpstreamForegroundService : Service() {
     var lastFrameAt = 0L
     var guestRecoveries = 0
     var dead = false
+    /** 这条连接是否曾经 ready 过：首次的 session 帧在 ready 之前（历史回放），不能算数。 */
+    var everReady = false
     val queued = ArrayDeque<String>()
   }
 
@@ -201,6 +203,7 @@ class UpstreamForegroundService : Service() {
     links.values.forEach { link ->
       link.gen += 1
       link.ready = false
+      link.everReady = false
       link.dead = false
       link.attempt = 0
       link.guestRecoveries = 0
@@ -363,12 +366,20 @@ class UpstreamForegroundService : Service() {
     if (frame.optString("type") == "session") {
       user?.optString("id", "")?.takeIf { it.isNotEmpty() }?.let { selfId = it }
       frame.optLong("guestExpiresAt", 0L).takeIf { it > 0 }?.let { cookieExpiresAt = it }
+      // 同一条 socket 上换 token 成功后，服务端回的是新的 session 帧而不是 ready。
+      // 之前 ready 过就说明这次是换证完成：恢复可用状态并把排队中的正文补发出去。
+      if (link.everReady && !link.ready) {
+        link.ready = true
+        RelayBus.emitState("up")
+        flushQueue(link)
+      }
       return
     }
 
     if (frame.optBoolean("ready", false)) {
       user?.optString("id", "")?.takeIf { it.isNotEmpty() }?.let { selfId = it }
       link.ready = true
+      link.everReady = true
       link.guestRecoveries = 0
       RelayBus.emitState("up")
       flushQueue(link)
