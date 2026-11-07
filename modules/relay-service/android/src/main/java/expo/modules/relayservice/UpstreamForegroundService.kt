@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -52,6 +53,8 @@ class UpstreamForegroundService : Service() {
     private const val COOKIE_NAME = "__Host-nightcord_guest"
     /** 上游正文上限，超过会被服务端直接拒收。 */
     private const val MAX_BODY = 256
+    /** 兜底扫描间隔 */
+    private const val SWEEP_MS = 30_000L
 
     @Volatile var appActive: Boolean = false
     @Volatile var viewingRoom: String? = null
@@ -64,7 +67,29 @@ class UpstreamForegroundService : Service() {
     /** JS 侧需要访客 cookie 时（原生服务没起来）由它兜底。 */
     @Volatile private var lastCookie: String = ""
 
+    private const val PREFS = "upstream_service"
+
+    /**
+     * 记住最后一次启动参数。系统把进程杀掉之后会用 START_STICKY 重新拉起服务，
+     * 那一次 intent 是 null —— 没有这份记录就再也连不回去了。
+     */
+    private fun remember(context: Context, origin: String, roomsJson: String, name: String) {
+      context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        .putString("origin", origin)
+        .putString("rooms", roomsJson)
+        .putString("name", name)
+        .apply()
+    }
+
+    private fun recall(context: Context): Triple<String, String, String>? {
+      val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      val origin = prefs.getString("origin", "").orEmpty()
+      if (origin.isEmpty()) return null
+      return Triple(origin, prefs.getString("rooms", "[]").orEmpty(), prefs.getString("name", "").orEmpty())
+    }
+
     fun start(context: Context, origin: String, roomsJson: String, name: String) {
+      remember(context, origin, roomsJson, name)
       val intent = Intent(context, UpstreamForegroundService::class.java).apply {
         action = ACTION_START
         putExtra(EXTRA_ORIGIN, origin)
@@ -106,6 +131,8 @@ class UpstreamForegroundService : Service() {
     var dead = false
     /** 这条连接是否曾经 ready 过：首次的 session 帧在 ready 之前（历史回放），不能算数。 */
     var everReady = false
+    /** 正在建连（socket 还没拿到），防止兜底线程重复连 */
+    var connecting = false
     val queued = ArrayDeque<String>()
   }
 
@@ -121,6 +148,56 @@ class UpstreamForegroundService : Service() {
   private var cookieExpiresAt = 0L
   /** 自己的 profile.id（guest:<uuid>），用来判定哪条消息是自己发的。 */
   private var selfId: String? = null
+
+  /**
+   * 兜底：每 30 秒扫一遍，凡是「没有 socket、也没被判死」的房间就再连一次。
+   * 网络切换、进程被回收、token 刷新失败这些情况最终都会落回这里，
+   * 不用给每条失败路径单独写重试。
+   */
+  private val sweep = object : Runnable {
+    override fun run() {
+      if (stopped) return
+      for (link in links.values) {
+        if (link.socket == null && !link.connecting && !link.dead) {
+          link.gen += 1
+          connect(link, link.gen)
+        }
+      }
+      handler.postDelayed(this, SWEEP_MS)
+    }
+  }
+
+  /** 换网络（WiFi ↔ 流量）时立刻催一次，别等 30 秒。 */
+  private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+    override fun onAvailable(network: android.net.Network) {
+      if (stopped) return
+      Log.i(TAG, "network available, 催一次重连")
+      handler.post(sweep)
+    }
+  }
+
+  private var networkRegistered = false
+
+  private fun watchNetwork() {
+    if (networkRegistered) return
+    try {
+      val manager = getSystemService(ConnectivityManager::class.java) ?: return
+      manager.registerDefaultNetworkCallback(networkCallback)
+      networkRegistered = true
+    } catch (e: Exception) {
+      Log.w(TAG, "network callback 注册失败: ${e.message}")
+    }
+  }
+
+  private fun unwatchNetwork() {
+    if (!networkRegistered) return
+    try {
+      getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback)
+    } catch (e: Exception) {
+      /* ignore */
+    }
+    networkRegistered = false
+  }
 
   override fun onCreate() {
     super.onCreate()
@@ -148,13 +225,35 @@ class UpstreamForegroundService : Service() {
         // 否则会继续以原来的身份说话
         resetLinks()
         openAll(rooms)
+        watchNetwork()
+        handler.removeCallbacks(sweep)
+        handler.postDelayed(sweep, SWEEP_MS)
         return START_STICKY
       }
       else -> {
-        // 被系统重启时没有参数：已经连过的房间记录还在，但 origin 丢了就别硬连
-        if (origin.isEmpty() || links.isEmpty()) {
-          stopSelf()
-          return START_NOT_STICKY
+        // 被系统重启时 intent 是 null：从持久化的启动参数重建，否则永远连不回去
+        if (origin.isEmpty()) {
+          val saved = recall(this)
+          if (saved == null) {
+            stopSelf()
+            return START_NOT_STICKY
+          }
+          origin = saved.first
+          httpOrigin = origin.replaceFirst("ws", "http").trimEnd('/')
+          name = saved.third
+          val restored = parseRooms(saved.second)
+          if (restored.isEmpty()) {
+            stopSelf()
+            return START_NOT_STICKY
+          }
+          startForegroundCompat()
+          stopped = false
+          running = true
+          openAll(restored)
+          watchNetwork()
+          handler.removeCallbacks(sweep)
+          handler.postDelayed(sweep, SWEEP_MS)
+          return START_STICKY
         }
         startForegroundCompat()
         stopped = false
@@ -169,6 +268,8 @@ class UpstreamForegroundService : Service() {
     instance = null
     stopped = true
     running = false
+    unwatchNetwork()
+    handler.removeCallbacks(sweep)
     lastCookie = cookie
     handler.removeCallbacksAndMessages(null)
     links.values.forEach { link ->
@@ -269,9 +370,12 @@ class UpstreamForegroundService : Service() {
     if (stopped || link.dead) return
     // 登录过就用正式身份；换不到 token 绝不偷偷降级成访客——那会以别人的名字说话
     if (SekaiPass.authenticated) {
+      link.connecting = true
       SekaiPass.accessToken(false) { token ->
+        link.connecting = false
         if (token == null) {
-          Log.w(TAG, "拿不到 SEKAI Pass token，本房间暂不连接")
+          // 换不到 token 多半是网络刚变过：等兜底线程再试，别就此躺平
+          Log.w(TAG, "拿不到 SEKAI Pass token，稍后重试")
           return@accessToken
         }
         if (stopped || myGen != link.gen) return@accessToken
@@ -279,7 +383,9 @@ class UpstreamForegroundService : Service() {
       }
       return
     }
+    link.connecting = true
     ensureGuestSession { ok ->
+      link.connecting = false
       if (!ok || stopped || myGen != link.gen) return@ensureGuestSession
       openSocket(link, myGen, null, cookie)
     }
@@ -299,6 +405,7 @@ class UpstreamForegroundService : Service() {
           return
         }
         link.attempt = 0
+        link.connecting = false
         // 认证态首帧带 token；访客态才发名字
         val hello = if (token != null) {
           JSONObject().put("accessToken", token)
@@ -319,6 +426,7 @@ class UpstreamForegroundService : Service() {
         Log.w(TAG, "[${link.room}] socket failure: ${t.message}")
         link.socket = null
         link.ready = false
+        link.connecting = false
         RelayBus.emitState("down")
         scheduleReconnect(link, myGen)
       }
@@ -327,6 +435,7 @@ class UpstreamForegroundService : Service() {
         if (myGen != link.gen) return
         link.socket = null
         link.ready = false
+        link.connecting = false
         RelayBus.emitState("down")
         scheduleReconnect(link, myGen)
       }
@@ -424,7 +533,12 @@ class UpstreamForegroundService : Service() {
         if (!SekaiPass.authenticated) return
         SekaiPass.accessToken(force = true) { token ->
           if (token == null) {
-            Log.w(TAG, "[${link.room}] token 刷新失败")
+            Log.w(TAG, "[${link.room}] token 刷新失败，关掉重连")
+            try {
+              link.socket?.close(1013, "token refresh failed")
+            } catch (e: Exception) {
+              /* ignore */
+            }
             return@accessToken
           }
           val frame = JSONObject().put("type", "auth").put("accessToken", token).toString()
