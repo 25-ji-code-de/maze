@@ -16,22 +16,17 @@
 import { useMemo } from 'react';
 import { type StyleProp, StyleSheet, Text, type TextStyle, View } from 'react-native';
 import { color, font, rgb, space, text } from '../ui/theme';
+import { resolveResource } from './resolve';
+import { SekaiCode } from './components/SekaiCode';
+import { SekaiEmbed } from './components/SekaiEmbed';
+import { SekaiAudioCard, SekaiFiles } from './components/SekaiFiles';
 import { SekaiImage } from './components/SekaiImage';
+import { SekaiReply, type ReplyLookup } from './components/SekaiReply';
 import { SekaiStamp } from './components/SekaiStamp';
 import { groupTokens, isBlockType, singleStampIndex } from './group';
 import { type SekaiToken, type Token, tokenize } from './tokenize';
 
 const INLINE_PATTERN = /(\*\*[^*]+\*\*|\*[^*]+\*|~~[^~]+~~|`[^`]+`)/g;
-
-/** 暂时只做占位、等 C7 补齐的类型。 */
-const PLACEHOLDER: Record<string, string> = {
-  audio: '[音频]',
-  music: '[音频]',
-  files: '[文件]',
-  file: '[文件]',
-  embed: '[链接]',
-  link: '[链接]',
-};
 
 function renderInline(text_: string, prefix: string) {
   return text_.split(INLINE_PATTERN).map((part, index) => {
@@ -100,31 +95,94 @@ function renderInlineToken(token: Token, index: number) {
   return <Text key={`tok-${index}`}>{sekai.raw}</Text>;
 }
 
-function renderBlock(token: SekaiToken, index: number, single: boolean) {
+type BlockContext = {
+  /** 回复卡反查被回复的那条消息 */
+  lookup?: ReplyLookup;
+  /** 点回复卡跳到那条消息 */
+  onJumpTo?: (ts: number) => void;
+};
+
+function renderBlock(token: SekaiToken, index: number, single: boolean, ctx: BlockContext) {
   const key = `block-${index}`;
+  const v1 = token.version === 1;
+  const meta = token.metadata;
 
-  if (token.sekaiType === 'image' || token.sekaiType === 'img') {
-    // v1 的 alt 在 metadata[0] 里
-    const desc = token.version === 1 ? { ...token.desc, alt: token.metadata[0] ?? '' } : token.desc;
-    return <SekaiImage key={key} payload={token.payload} desc={desc} />;
+  switch (token.sekaiType) {
+    case 'image':
+    case 'img': {
+      // v1 的说明文字在 metadata[0]
+      const desc = v1 ? { ...token.desc, alt: meta[0] ?? '' } : token.desc;
+      return <SekaiImage key={key} payload={token.payload} desc={desc} />;
+    }
+    case 'stamp':
+    case 'sticker':
+      return <SekaiStamp key={key} payload={token.payload} desc={token.desc} single={single} />;
+    case 'files':
+    case 'file':
+      return v1
+        ? (
+            <SekaiFiles
+              key={key}
+              payload={token.payload}
+              desc={{ name: meta[0] ?? 'file', size: meta[1] ?? '' }}
+            />
+          )
+        : <SekaiFiles key={key} payload={token.payload} desc={token.desc} />;
+    case 'audio':
+    case 'music':
+      // v1 是 [music:url|标题|艺人|时长]
+      return (
+        <SekaiAudioCard
+          key={key}
+          url={resolveResource(token.payload, 'file')}
+          title={meta[0] || '音频'}
+          artist={meta[1] || ''}
+          duration={meta[2]}
+        />
+      );
+    case 'embed':
+      return <SekaiEmbed key={key} payload={token.payload} desc={token.desc} />;
+    case 'link':
+      return (
+        <SekaiEmbed
+          key={key}
+          payload={token.payload}
+          desc={{ title: meta[0] ?? '', desc: meta[1] ?? '' }}
+        />
+      );
+    case 'reply':
+      return (
+        <SekaiReply
+          key={key}
+          payload={token.payload}
+          lookup={ctx.lookup}
+          onJumpTo={ctx.onJumpTo}
+        />
+      );
+    case 're':
+      return (
+        <SekaiReply
+          key={key}
+          payload={token.payload}
+          preview={meta[0]}
+          lookup={ctx.lookup}
+          onJumpTo={ctx.onJumpTo}
+        />
+      );
+    case 'code': {
+      // v1 是 [code:lang|正文]；正文缺省时上游把 lang 当正文用
+      const body = v1 ? meta[0] ?? '' : token.payload;
+      const lang = v1 ? (body ? token.payload || 'plain' : 'plain') : token.desc.lang || 'plain';
+      return <SekaiCode key={key} payload={body || token.payload} desc={{ ...token.desc, lang }} />;
+    }
+    default:
+      // 未知类型 / X-* 按规范 §10.2 原样显示
+      return (
+        <Text key={key} style={styles.placeholder}>
+          {token.raw}
+        </Text>
+      );
   }
-  if (token.sekaiType === 'stamp' || token.sekaiType === 'sticker') {
-    return <SekaiStamp key={key} payload={token.payload} desc={token.desc} single={single} />;
-  }
-
-  const placeholder = PLACEHOLDER[token.sekaiType];
-  if (placeholder) {
-    return (
-      <Text key={key} style={styles.placeholder}>
-        {placeholder}
-      </Text>
-    );
-  }
-  return (
-    <Text key={key} style={styles.placeholder}>
-      {token.raw}
-    </Text>
-  );
 }
 
 /**
@@ -133,9 +191,13 @@ function renderBlock(token: SekaiToken, index: number, single: boolean) {
 export function SekaiBody({
   body,
   style,
+  lookup,
+  onJumpTo,
 }: {
   body: string;
   style?: StyleProp<TextStyle>;
+  lookup?: ReplyLookup;
+  onJumpTo?: (ts: number) => void;
 }) {
   const tokens = useMemo(() => tokenize(body), [body]);
   const single = useMemo(() => singleStampIndex(tokens) !== null, [tokens]);
@@ -149,7 +211,7 @@ export function SekaiBody({
             {group.tokens.map(renderInlineToken)}
           </Text>
         ) : (
-          renderBlock(group.token, index, single)
+          renderBlock(group.token, index, single, { lookup, onJumpTo })
         ),
       )}
     </View>

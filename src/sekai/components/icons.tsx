@@ -1,0 +1,114 @@
+/*
+ * Nightcord Relay - 第三方客户端（Expo）
+ * Copyright (C) 2026 The 25-ji-code-de Team
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * 渲染器里那几个 24×24 的线稿图标，路径逐条抄自上游 sekai-renderer.js
+ * （getFileIcon / renderFile / renderReply）。上游用的是 inline SVG + currentColor，
+ * 这里换成 react-native-svg，颜色从外面传。
+ */
+
+import Svg, { Circle, Line, Path, Polyline, Rect } from 'react-native-svg';
+import { rgb, color as themeColor } from '../../ui/theme';
+
+type IconProps = {
+  size?: number;
+  color?: string;
+};
+
+function Frame({ size = 24, color, children }: IconProps & { children: React.ReactNode }) {
+  return (
+    <Svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={color ?? rgb(themeColor.fgMuted)}
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {children}
+    </Svg>
+  );
+}
+
+export function AudioIcon(props: IconProps) {
+  return (
+    <Frame {...props}>
+      <Path d="M9 18V5l12-2v13" />
+      <Circle cx="6" cy="18" r="3" />
+      <Circle cx="18" cy="16" r="3" />
+    </Frame>
+  );
+}
+
+export function ImageIcon(props: IconProps) {
+  return (
+    <Frame {...props}>
+      <Rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+      <Circle cx="8.5" cy="8.5" r="1.5" />
+      <Polyline points="21 15 16 10 5 21" />
+    </Frame>
+  );
+}
+
+export function FileIcon(props: IconProps) {
+  return (
+    <Frame {...props}>
+      <Path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+      <Polyline points="13 2 13 9 20 9" />
+    </Frame>
+  );
+}
+
+export function CodeIcon(props: IconProps) {
+  return (
+    <Frame {...props}>
+      <Polyline points="16 18 22 12 16 6" />
+      <Polyline points="8 6 2 12 8 18" />
+    </Frame>
+  );
+}
+
+export function ArchiveIcon(props: IconProps) {
+  return (
+    <Frame {...props}>
+      <Polyline points="21 8 21 21 3 21 3 8" />
+      <Rect x="1" y="3" width="22" height="5" />
+      <Line x1="10" y1="12" x2="14" y2="12" />
+    </Frame>
+  );
+}
+
+/** 文件卡右侧的下载箭头。 */
+export function DownloadIcon(props: IconProps) {
+  return (
+    <Frame {...props}>
+      <Path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <Polyline points="7 10 12 15 17 10" />
+      <Line x1="12" y1="15" x2="12" y2="3" />
+    </Frame>
+  );
+}
+
+/** 回复卡左侧的回复箭头（上游是实心 fill，不是线稿）。 */
+export function ReplyIcon({ size = 12, color }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill={color ?? rgb(themeColor.accent)}>
+      <Path d="M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11z" stroke="none" />
+    </Svg>
+  );
+}
+
+/** 按扩展名挑图标，与上游 getFileIcon 的分类逐条一致。 */
+export function iconForExtension(ext: string): (props: IconProps) => React.ReactElement {
+  const lower = ext.toLowerCase();
+  if (['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'].includes(lower)) return AudioIcon;
+  if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg'].includes(lower)) return ImageIcon;
+  if (['json', 'js', 'html', 'css', 'py', 'cpp', 'c', 'java', 'ts', 'txt', 'md'].includes(lower)) {
+    return CodeIcon;
+  }
+  if (['zip', 'rar', '7z', 'tar', 'gz'].includes(lower)) return ArchiveIcon;
+  return FileIcon;
+}

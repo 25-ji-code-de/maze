@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   FlatList,
   KeyboardAvoidingView,
@@ -51,6 +51,35 @@ export function ChatScreen({
    * （估出来的位置一轮滚不到位，补滚一轮就是用户看到的「闪两下」）。
    */
   const reversed = useMemo(() => [...state.messages].reverse(), [state.messages]);
+
+  /** 回复卡反查被回复的消息：按上游 ts 找，时间戳在一条房间里唯一。 */
+  const byTs = useMemo(() => {
+    const map = new Map<number, StoredMessage>();
+    for (const message of state.messages) map.set(message.ts, message);
+    return map;
+  }, [state.messages]);
+
+  /** 点回复卡：滚到那条消息，并闪一下高亮（上游 is-highlighted 的脉冲）。 */
+  const [flashTs, setFlashTs] = useState<number | null>(null);
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpTo = useCallback(
+    (ts: number) => {
+      const index = reversed.findIndex((message) => message.ts === ts);
+      if (index < 0) return;
+      listRef.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true });
+      setFlashTs(ts);
+      if (flashTimer.current) clearTimeout(flashTimer.current);
+      flashTimer.current = setTimeout(() => setFlashTs(null), 2000);
+    },
+    [reversed],
+  );
+
+  useEffect(
+    () => () => {
+      if (flashTimer.current) clearTimeout(flashTimer.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     setViewingRoom(room);
@@ -120,14 +149,35 @@ export function ChatScreen({
         renderItem={({ item }) => {
           const mine = isMentioned(item.body, state.identity);
           return (
-            <View style={[styles.row, mine && styles.rowMentioned]}>
+            <View
+              style={[
+                styles.row,
+                mine && styles.rowMentioned,
+                flashTs === item.ts && styles.rowFlash,
+              ]}
+            >
               <View style={styles.senderRow}>
                 <Text style={[styles.sender, item.self && styles.self]}>{item.sender || '未知'}</Text>
                 {mine ? <Text style={styles.mentionTag}>@你</Text> : null}
               </View>
-              <SekaiBody body={item.body} style={styles.body} />
+              <SekaiBody
+                body={item.body}
+                style={styles.body}
+                onJumpTo={jumpTo}
+                lookup={(ts) => byTs.get(ts)}
+              />
             </View>
           );
+        }}
+        // 行高不固定，scrollToIndex 可能先失败：按平均高度估一个位置再重试一次
+        onScrollToIndexFailed={(info) => {
+          listRef.current?.scrollToOffset({
+            offset: info.averageItemLength * info.index,
+            animated: true,
+          });
+          setTimeout(() => {
+            listRef.current?.scrollToIndex({ index: info.index, viewPosition: 0.5 });
+          }, 120);
         }}
       />
 
@@ -180,6 +230,7 @@ const styles = StyleSheet.create({
   action: { color: rgb(color.accent), fontSize: 14 },
   list: { paddingHorizontal: 16, paddingVertical: 12, gap: 10 },
   row: { gap: 2, paddingVertical: 2, paddingHorizontal: 6, marginHorizontal: -6, borderRadius: radius.sm },
+  rowFlash: { backgroundColor: rgb(color.accentDeep, 0.32) },
   rowMentioned: {
     backgroundColor: rgb(color.warning, 0.1),
     borderLeftWidth: 2,
