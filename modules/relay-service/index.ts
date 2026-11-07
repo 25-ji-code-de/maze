@@ -23,6 +23,7 @@ type NativeRelayModule = {
   stopUpstream(): void;
   sendUpstream(room: string, text: string): boolean;
   guestCookie(): string;
+  roomMembers(room: string): string;
   authState(): AuthState;
   beginLogin(): string;
   cancelLogin(): void;
@@ -133,6 +134,11 @@ export function onAuth(
 ): () => void {
   const subscription = emitter?.addListener('onAuth', listener);
   return () => subscription?.remove();
+}
+
+/** 某个房间的在线名单（JSON 数组字符串；空数组表示还没拿到）。 */
+export function roomMembers(room: string): string {
+  return native ? native.roomMembers(room) : '[]';
 }
 
 /** 原生服务持有的访客凭据；空串表示原生还没拿到。 */

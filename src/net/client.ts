@@ -13,6 +13,8 @@
 
 import { AppState } from 'react-native';
 import type { Settings } from '../config';
+import * as nativeRelay from '../../modules/relay-service';
+import { type WireUser, applyPresence } from '../sekai/presence';
 import { relayClient } from './relay-ws';
 import { upstreamClient } from './upstream-ws';
 
@@ -27,8 +29,10 @@ export type ChatClient = {
 
 class ClientRouter implements ChatClient {
   private active: ChatClient | null = null;
+  private settings: Settings | null = null;
 
   connect(settings: Settings): void {
+    this.settings = settings;
     const next: ChatClient = settings.mode === 'relay' ? relayClient : upstreamClient;
     if (this.active && this.active !== next) this.active.disconnect();
     this.active = next;
@@ -54,6 +58,30 @@ class ClientRouter implements ChatClient {
 
   markRoomRead(room: string): Promise<void> {
     return this.active ? this.active.markRoomRead(room) : Promise.resolve();
+  }
+
+  /**
+   * 用原生层维护的名单校正当前房间。
+   *
+   * 服务端只在连接建立时逐个推 joined，之后只有增量帧；App 挂起期间 JS 收不到，
+   * 名单就会过时。原生服务一直活着、一直收帧，所以打开名单前先问它一次。
+   * 中继模式没有 presence（见 docs/QUIRKS.md Q5），直接跳过。
+   */
+  refreshMembers(room: string): void {
+    if (this.settings?.mode !== 'direct' || !nativeRelay.isAvailable) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(nativeRelay.roomMembers(room));
+    } catch {
+      return;
+    }
+    if (!Array.isArray(parsed) || parsed.length === 0) return;
+
+    let members = [] as ReturnType<typeof applyPresence>;
+    for (const item of parsed) {
+      members = applyPresence(members, { kind: 'joined', user: item as WireUser });
+    }
+    upstreamClient.adoptRoster(room, members);
   }
 }
 

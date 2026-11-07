@@ -216,7 +216,14 @@ export function ChatScreen({
             <Text style={styles.back}>‹ 房间</Text>
           </Pressable>
           <Text style={styles.room}># {room}</Text>
-          <Pressable onPress={() => setMembersOpen(true)} hitSlop={8}>
+          <Pressable
+            onPress={() => {
+              // 先向原生层要一次：后台漏掉的 presence 帧只能在这里补齐
+              chatClient.refreshMembers(room);
+              setMembersOpen(true);
+            }}
+            hitSlop={8}
+          >
             <Text style={styles.memberCount}>{state.members.length} 人在线</Text>
           </Pressable>
           <Text style={styles.status}>{statusLine}</Text>

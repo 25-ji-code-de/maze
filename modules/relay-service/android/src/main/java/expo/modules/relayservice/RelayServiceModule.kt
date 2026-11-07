@@ -105,6 +105,9 @@ class RelayServiceModule : Module() {
       UpstreamForegroundService.sendMessage(room, text)
     }
 
+    /** 某个房间的在线名单（JSON 数组字符串）。原生一直收帧，这份比 JS 侧准。 */
+    Function("roomMembers") { room: String -> UpstreamForegroundService.roomMembers(room) }
+
     /** 原生没起来时，JS 可以用它拿访客凭据（同一条身份，不会变成两个访客）。 */
     Function("guestCookie") { UpstreamForegroundService.guestCookie() }
 

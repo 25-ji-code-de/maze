@@ -113,6 +113,20 @@ class UpstreamForegroundService : Service() {
 
     fun guestCookie(): String = instance?.cookie ?: lastCookie
 
+    /**
+     * 某个房间的在线名单（JSON 数组）。
+     *
+     * 为什么原生也要维护一份：服务端不发完整名单，只在连接建立时把在场成员逐个推一遍，
+     * 此后只有 joined/quit 增量。App 在后台被挂起时 JS 收不到这些帧，回到前台名单就过时了；
+     * 而原生服务一直活着、一直收帧，所以这份才是准的。
+     */
+    fun roomMembers(room: String): String {
+      val roster = instance?.rosters?.get(room) ?: return "[]"
+      val array = JSONArray()
+      for (profile in roster.values) array.put(profile)
+      return array.toString()
+    }
+
     const val ACTION_START = "expo.modules.relayservice.UPSTREAM_START"
     const val ACTION_STOP = "expo.modules.relayservice.UPSTREAM_STOP"
     private const val EXTRA_ORIGIN = "origin"
@@ -138,6 +152,8 @@ class UpstreamForegroundService : Service() {
 
   private val handler = Handler(Looper.getMainLooper())
   private val links = LinkedHashMap<String, RoomLink>()
+  /** room -> (userId -> profile JSON)。顺序即加入顺序，与上游 roster 一致。 */
+  private val rosters = LinkedHashMap<String, LinkedHashMap<String, JSONObject>>()
   private var client: OkHttpClient? = null
   private var origin: String = ""
   private var httpOrigin: String = ""
@@ -313,6 +329,7 @@ class UpstreamForegroundService : Service() {
       link.socket = null
     }
     links.clear()
+    rosters.clear()
   }
 
   private fun openAll(rooms: List<String>) {
@@ -469,6 +486,19 @@ class UpstreamForegroundService : Service() {
     }
 
     val user = frame.optJSONObject("user")
+
+    // 在线名单：joined / quit / profile 三种增量帧
+    if (user != null) {
+      val roster = rosters.getOrPut(link.room) { LinkedHashMap() }
+      when {
+        frame.optString("type") == "profile" || frame.has("joined") -> {
+          user.optString("id", "").takeIf { it.isNotEmpty() }?.let { roster[it] = user }
+        }
+        frame.has("quit") -> {
+          frame.optString("userId", "").takeIf { it.isNotEmpty() }?.let { roster.remove(it) }
+        }
+      }
+    }
 
     // 只有会话帧里的 profile 才是「我」。消息帧带的是发送者的 profile，
     // 用它覆盖 selfId 会把别人的消息当成自己发的——既误判 self，也会吞掉通知。
