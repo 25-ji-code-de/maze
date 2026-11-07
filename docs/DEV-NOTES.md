@@ -26,6 +26,14 @@
   `GRADLE_OPTS="-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=10808 -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=10808"`。
 - **NDK 是硬需求**：`newArchEnabled=false` 也照样要，配置阶段就会报 `[CXX1101]`。
 
+## 改 Android 包名时的坑
+
+RN autolinking 把包名缓存在 `android/build/generated/autolinking/autolinking.json`，
+按 lockfile SHA 判断过期——**只改 `app.json` / `build.gradle` 不会让它重新生成**，
+`gradle clean` 也不行（settings 插件阶段在 clean 之前读它）。改完包名要手动删掉
+`android/build/generated/autolinking/` 再构建，否则生成的 `ReactNativeApplicationEntryPoint.java`
+仍引用旧包名，编译直接失败。2026-11 从 `net.de5.nightcord.mobile` 迁到 `uk.nightcord.mobile` 时踩过。
+
 ## 与计划的偏差
 
 计划里写的是 `expo-router`，实现改成「单屏状态切换 + `Linking` 处理深链」。

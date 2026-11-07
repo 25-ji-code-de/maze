@@ -37,3 +37,7 @@ npx expo export --platform android --output-dir /tmp/nc-export   # 打包验证
 
 - 在手机上手动输入并发送（自动化输入被中文输入法的组合态卡住，`TextInput` 拿不到内容）。
 - relay 侧的发送路径由 `relay/test/relay.test.mjs` 覆盖（ack + self 回声 + 双设备广播），不算未验证。
+
+## 测通知时的坑
+
+- `relay/scripts/send.mjs` 借的是中继自己的上游身份发消息，relay 给订阅设备标的 `self=true` 是**设计如此**（self 消息不弹通知）。要触发通知，得用一个**独立身份**发——例如以访客身份直连上游（cookie + Origin 头缺一不可，见 PROTOCOL.md）。

@@ -77,6 +77,9 @@ export default function App() {
 
   const persist = useCallback(async (next: Settings) => {
     setSettings(next);
+    // 立即同步 ref，别等重渲染：init 流程在等通知权限回来时读的是这个 ref，
+    // 慢一步就会被它用更旧的 settings 把深链刚连上的中继覆盖回直连。
+    settingsRef.current = next;
     await saveSettings(next);
   }, []);
 
@@ -92,6 +95,8 @@ export default function App() {
     },
     [persist],
   );
+
+  const linkConnected = useRef(false);
 
   const applySetup = useCallback(
     async (setup: NonNullable<DeepLink['setup']>) => {
@@ -110,6 +115,7 @@ export default function App() {
       };
       await persist(next);
       chatClient.connect(next);
+      linkConnected.current = true;
       setScreen('list');
     },
     [persist],
@@ -134,7 +140,12 @@ export default function App() {
       if (cancelled) return;
       setSettings(loaded);
       await ensureNotificationPermission();
-      if (isConfigured(loaded)) chatClient.connect(loaded);
+      if (cancelled) return;
+      // 等权限的这几秒里 setup 深链可能已经写过设置并连上了：
+      // 必须读最新的 settingsRef，用 stale 的 loaded 会把中继连接覆盖回直连。
+      if (linkConnected.current) return;
+      const latest = settingsRef.current ?? loaded;
+      if (isConfigured(latest)) chatClient.connect(latest);
     })();
     return () => {
       cancelled = true;

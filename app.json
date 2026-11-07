@@ -10,7 +10,7 @@
     "newArchEnabled": true,
     "icon": "./assets/icon.png",
     "android": {
-      "package": "net.de5.nightcord.mobile",
+      "package": "uk.nightcord.mobile",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "monochromeImage": "./assets/monochrome-icon.png",
