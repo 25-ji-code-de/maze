@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, BackHandler, Linking, StyleSheet } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { type Settings, isConfigured, loadSettings, normalizeRoom, saveSettings } from './src/config';
-import { relayClient } from './src/net/relay-ws';
+import { chatClient } from './src/net/client';
 import { ensureNotificationPermission, setAppActive } from './src/notify';
 import { BrandWordmark } from './src/ui/Brand';
 import { color, rgb } from './src/ui/theme';
@@ -80,14 +80,14 @@ export default function App() {
     await saveSettings(next);
   }, []);
 
-  /** 打开房间；未订阅时先让中继订阅（relayClient.addRoom 幂等）。 */
+  /** 打开房间；未订阅时先让中继订阅（chatClient.addRoom 幂等）。 */
   const openRoom = useCallback(
     async (room: string) => {
       const current = settingsRef.current;
       if (!current) return;
       const rooms = current.rooms.includes(room) ? current.rooms : [...current.rooms, room];
       await persist({ ...current, room, rooms });
-      await relayClient.addRoom(room);
+      await chatClient.addRoom(room);
       setScreen('chat');
     },
     [persist],
@@ -107,7 +107,7 @@ export default function App() {
         rooms,
       };
       await persist(next);
-      relayClient.connect(next);
+      chatClient.connect(next);
       setScreen('list');
     },
     [persist],
@@ -132,7 +132,7 @@ export default function App() {
       if (cancelled) return;
       setSettings(loaded);
       await ensureNotificationPermission();
-      if (isConfigured(loaded)) relayClient.connect(loaded);
+      if (isConfigured(loaded)) chatClient.connect(loaded);
     })();
     return () => {
       cancelled = true;

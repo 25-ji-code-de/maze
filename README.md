@@ -1,13 +1,22 @@
 # Nightcord Mobile（Expo）
 
-Nightcord 的第三方 Android 客户端。当前是 **v1：可收可发的最小客户端**，
-历史与鉴权由 `../relay/` 提供。
+Nightcord 的第三方 Android 客户端。当前是 **v1：可收可发的最小客户端**。
+
+两种连法，设置里切换：
+
+- **直连官方后端**（默认）：手机直接连 `chat.nightcord.de5.net`，以访客身份进房间，
+  不需要自己的服务器；
+- **连自建中继**：连 `../relay/`（Shadow），由它代表一个账号去上游，
+  历史归档、`seq`、设备凭据都在中继侧。
 
 ## 它现在能做什么
 
 - 房间列表：一次订阅多个房间，带未读角标；被 @ 时角标变红并标 `@`；点进去才算已读；
-- 连自建中继，按 `seq` 收消息、回填历史、断线自动重连（带退避）；
-- 发消息进本地 outbox，收到中继 `ack`/回声后清除；
+- 直连官方后端（访客身份）：每房间一条 WebSocket，服务端重放最近 100 条历史，
+  断线自动重连（带退避 + 静默检测）；「哪条是我发的」按消息里的 `user.id` 判，不靠昵称；
+- 或连自建中继：按中继的 `seq` 收消息、按游标回填历史；
+- 发消息进本地 outbox，收到回声（中继还会额外给 `ack`）后清除；正文上限 256 字符，
+  输入框到 200 字会显示计数；
 - 把 SEKAI v2 富文本按其子集渲染（加粗/斜体/删除线/行内代码/mention/引用/占位符）；
 - 消息到达时发本地通知（可设为「全部消息」或「仅 @我」），点通知 / 深链 `nightcordapp://room/<room>` 进入对应房间；
 - 会话里 @ 到自己的消息会高亮并标 `@你`。
@@ -137,8 +146,16 @@ relay 侧的发送路径由 `relay/test/relay.test.mjs` 覆盖（ack + self 回�
 2026-11 Nightcord 把后端从 Cloudflare 公共 demo 换成了自己的
 `chat.nightcord.de5.net`，并要求先换访客 cookie 才能收帧。
 
-**客户端不需要跟着改**：手机只连你自己的中继（`ws://…/v1/ws`），
-上游的会话、cookie、Origin、代理全部由 `relay/` 处理。换后端只需重启中继。
+直连模式把这件事做到了手机端，实现见 `src/net/upstream-ws.ts` / `guest-session.ts`，
+协议以仓库里 `../nightcord/backend/src/chat.ts` 为准：
+
+- 先 `POST /api/guest/session` 拿 `__Host-nightcord_guest`；
+- 握手头带 `origin` + 这条 cookie（缺 cookie 时握手会成功但**永远零帧**，最难排查）；
+- 首帧 `{name}`；服务端先重放历史、再发 `{ready}`；
+- 消息帧带完整 `user` profile，所以 self 判定用 `user.id`；
+- 没有 ack、没有 seq：重连重放会把自己的消息带回来，不需要「未确认」状态。
+
+连中继时这些全部由 `relay/` 处理，手机只连 `ws://…/v1/ws`。
 
 ## 下一步（M4 剩余部分）
 

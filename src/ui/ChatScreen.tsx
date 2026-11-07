@@ -14,9 +14,9 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import type { Settings } from '../config';
+import { MESSAGE_MAX_LENGTH, type Settings } from '../config';
 import { listMessages, type StoredMessage } from '../db';
-import { relayClient } from '../net/relay-ws';
+import { chatClient } from '../net/client';
 import { isMentioned } from '../sekai/mention.ts';
 import { SekaiText } from '../sekai/render';
 import { setViewingRoom } from '../notify';
@@ -67,7 +67,7 @@ export function ChatScreen({
     void (async () => {
       const cached = await listMessages(room, 200);
       if (!cancelled && cached.length) chatStore.mergeMessages(cached);
-      if (!cancelled) await relayClient.markRoomRead(room);
+      if (!cancelled) await chatClient.markRoomRead(room);
     })();
     return () => {
       cancelled = true;
@@ -78,7 +78,7 @@ export function ChatScreen({
     const body = draft.trim();
     if (!body) return;
     setDraft('');
-    void relayClient.send(body);
+    void chatClient.send(body);
     // 自己发完要能立刻看到：offset 0 就是最新，是精确位置，不存在估错的问题
     requestAnimationFrame(() => listRef.current?.scrollToOffset({ offset: 0, animated: false }));
   };
@@ -135,6 +135,12 @@ export function ChatScreen({
         <Text style={styles.pending}>{state.pending.length} 条待发送，等待中继确认…</Text>
       ) : null}
 
+      {draft.length > MESSAGE_MAX_LENGTH - 56 ? (
+        <Text style={styles.counter}>
+          {draft.length} / {MESSAGE_MAX_LENGTH}
+        </Text>
+      ) : null}
+
       <View style={styles.composer}>
         <TextInput
           style={styles.input}
@@ -142,6 +148,8 @@ export function ChatScreen({
           onChangeText={setDraft}
           placeholder="说点什么…"
           placeholderTextColor={rgb(color.fgSubtle)}
+          // 上游硬限 256 字符：这里直接拦住，别等发出去被服务端拒收
+          maxLength={MESSAGE_MAX_LENGTH}
           multiline
           onSubmitEditing={send}
         />
@@ -184,6 +192,14 @@ const styles = StyleSheet.create({
   self: { color: rgb(color.accent) },
   body: { color: rgb(color.fg), fontSize: 15, lineHeight: 21 },
   pending: { color: rgb(color.fgMuted), fontSize: 12, paddingHorizontal: 16, paddingBottom: 4 },
+  counter: {
+    color: rgb(color.fgSubtle),
+    fontSize: 11,
+    fontVariant: ['tabular-nums'],
+    textAlign: 'right',
+    paddingHorizontal: 16,
+    paddingBottom: 2,
+  },
   composer: {
     flexDirection: 'row',
     alignItems: 'flex-end',

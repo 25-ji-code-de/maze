@@ -182,8 +182,46 @@ export async function listMessages(room: string, limit = 200): Promise<StoredMes
   return rows.map(toStoredMessage);
 }
 
-export async function getLastSeq(source: string, room: string): Promise<number> {
-  const value = await getKey(`seq:${source}:${room}`);
+/**
+ * 给「上游只给 timestamp、不给 seq」的协议分配本地序号。
+ *
+ * seq 在同一 (source, room) 内严格递增；服务端每次连上都会把历史整段重放，
+ * 重放到的消息已经存在（唯一索引 room+ts+sender+body），于是 changes 为 0，
+ * 这里返回 null —— 调用方据此跳过游标推进与未读统计，否则重放会把游标越推越高。
+ */
+export async function appendMessage(
+  source: string,
+  room: string,
+  message: { ts: number; sender: string; body: string; self: boolean },
+): Promise<number | null> {
+  return serializedWrite(async () => {
+    const db = await getDb();
+    const result = await db.runAsync(
+      `INSERT OR IGNORE INTO messages(source, room, seq, ts, sender, body, self)
+       SELECT ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?
+         FROM messages WHERE source = ? AND room = ?`,
+      source,
+      room,
+      message.ts,
+      message.sender,
+      message.body,
+      message.self ? 1 : 0,
+      source,
+      room,
+    );
+    if (!result.changes) return null;
+    const row = await db.getFirstAsync<{ seq: number }>(
+      'SELECT seq FROM messages WHERE room = ? AND ts = ? AND sender = ? AND body = ?',
+      room,
+      message.ts,
+      message.sender,
+      message.body,
+    );
+    return row ? row.seq : null;
+  });
+}
+
+export async function getLastSeq(source: string, room: string): Promise<number> {  const value = await getKey(`seq:${source}:${room}`);
   return value ? Number(value) : 0;
 }
 

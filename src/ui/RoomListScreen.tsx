@@ -14,7 +14,7 @@ import {
   View,
 } from 'react-native';
 import { normalizeRoom, type Settings } from '../config';
-import { relayClient } from '../net/relay-ws';
+import { chatClient } from '../net/client';
 import { chatStore, type Status } from '../store';
 import { BrandLogotype } from './Brand';
 import { color, radius, rgb } from './theme';
@@ -51,7 +51,7 @@ export function RoomListScreen({
     }
     setError('');
     setDraft('');
-    await relayClient.addRoom(room);
+    await chatClient.addRoom(room);
     const rooms = chatStore.getState().rooms;
     onJoined(rooms);
     onOpenRoom(room);

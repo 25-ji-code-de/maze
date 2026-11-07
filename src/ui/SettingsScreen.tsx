@@ -6,10 +6,24 @@
 
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { type Settings, isConfigured, normalizeRoom, parseAuth, saveSettings } from '../config';
+import {
+  DEFAULT_UPSTREAM_ORIGIN,
+  NAME_MAX_LENGTH,
+  type ConnectionMode,
+  type Settings,
+  isConfigured,
+  normalizeRoom,
+  parseAuth,
+  saveSettings,
+} from '../config';
+import { chatClient } from '../net/client';
 import { ensureNotificationPermission, notifyMessage } from '../notify';
-import { relayClient } from '../net/relay-ws';
 import { alpha, color, radius, rgb } from './theme';
+
+const MODES: ReadonlyArray<{ value: ConnectionMode; label: string }> = [
+  { value: 'direct', label: '直连官方' },
+  { value: 'relay', label: '自建中继' },
+];
 
 export function SettingsScreen({
   settings,
@@ -26,19 +40,23 @@ export function SettingsScreen({
   const save = async () => {
     const room = normalizeRoom(draft.room);
     const rooms = draft.rooms.includes(room) ? draft.rooms : [...draft.rooms, room];
-    const next: Settings = { ...draft, room, rooms };
+    const next: Settings = { ...draft, room, rooms, name: draft.name.trim() };
     if (!isConfigured(next)) {
-      setError('中继地址要以 ws:// 或 wss:// 开头，设备凭据形如 deviceId:token');
+      setError(
+        next.mode === 'direct'
+          ? `上游地址要以 wss:// 开头，昵称要 1–${NAME_MAX_LENGTH} 个字符`
+          : '中继地址要以 ws:// 或 wss:// 开头，设备凭据形如 deviceId:token',
+      );
       return;
     }
     await saveSettings(next);
     if (next.notifications) await ensureNotificationPermission();
-    relayClient.connect(next);
+    chatClient.connect(next);
     onDone(next);
   };
 
-  const authValid = parseAuth(draft.auth) !== null;
-  const authBad = !authValid && draft.auth.length > 0;
+  const authBad = parseAuth(draft.auth) === null && draft.auth.length > 0;
+  const direct = draft.mode === 'direct';
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.content}>
@@ -49,31 +67,76 @@ export function SettingsScreen({
         </Pressable>
       </View>
 
-      <Text style={styles.label}>中继地址</Text>
-      <TextInput
-        style={styles.input}
-        value={draft.relayUrl}
-        onChangeText={(value) => update({ relayUrl: value.trim() })}
-        placeholder="wss://relay.example.com/v1/ws"
-        placeholderTextColor={rgb(color.fgSubtle)}
-        autoCapitalize="none"
-        autoCorrect={false}
-      />
+      <View style={styles.modeGroup}>
+        {MODES.map(({ value, label }) => (
+          <Pressable
+            key={value}
+            style={[styles.modeButton, draft.mode === value && styles.modeActive]}
+            onPress={() => update({ mode: value })}
+          >
+            <Text style={[styles.modeText, draft.mode === value && styles.modeTextActive]}>{label}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <Text style={styles.hint}>
+        {direct
+          ? '直接连 chat.nightcord.de5.net，以访客身份进房间；不需要自己的服务器。'
+          : '连你自己的 Shadow 中继，由它代表一个账号去上游，手机只跟中继说话。'}
+      </Text>
 
-      <Text style={styles.label}>设备凭据</Text>
-      <TextInput
-        style={[styles.input, authBad && styles.inputBad]}
-        value={draft.auth}
-        onChangeText={(value) => update({ auth: value.trim() })}
-        placeholder="deviceId:token（由 relay 的 register.mjs 生成）"
-        placeholderTextColor={rgb(color.fgSubtle)}
-        autoCapitalize="none"
-        autoCorrect={false}
-        secureTextEntry
-      />
-      {authBad ? (
-        <Text style={styles.hintBad}>凭据要包含一个冒号：deviceId:token</Text>
-      ) : null}
+      {direct ? (
+        <>
+          <Text style={styles.label}>上游地址</Text>
+          <TextInput
+            style={styles.input}
+            value={draft.upstreamOrigin}
+            onChangeText={(value) => update({ upstreamOrigin: value.trim() })}
+            placeholder={DEFAULT_UPSTREAM_ORIGIN}
+            placeholderTextColor={rgb(color.fgSubtle)}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+
+          <Text style={styles.label}>昵称</Text>
+          <TextInput
+            style={styles.input}
+            value={draft.name}
+            onChangeText={(value) => update({ name: value })}
+            placeholder="旅人0000"
+            placeholderTextColor={rgb(color.fgSubtle)}
+            maxLength={NAME_MAX_LENGTH}
+          />
+          <Text style={styles.hint}>
+            访客身份由本机的访客凭据决定，昵称只是房间里显示的名字；最长 {NAME_MAX_LENGTH} 个字符。
+          </Text>
+        </>
+      ) : (
+        <>
+          <Text style={styles.label}>中继地址</Text>
+          <TextInput
+            style={styles.input}
+            value={draft.relayUrl}
+            onChangeText={(value) => update({ relayUrl: value.trim() })}
+            placeholder="wss://relay.example.com/v1/ws"
+            placeholderTextColor={rgb(color.fgSubtle)}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+
+          <Text style={styles.label}>设备凭据</Text>
+          <TextInput
+            style={[styles.input, authBad && styles.inputBad]}
+            value={draft.auth}
+            onChangeText={(value) => update({ auth: value.trim() })}
+            placeholder="deviceId:token（由 relay 的 register.mjs 生成）"
+            placeholderTextColor={rgb(color.fgSubtle)}
+            autoCapitalize="none"
+            autoCorrect={false}
+            secureTextEntry
+          />
+          {authBad ? <Text style={styles.hintBad}>凭据要包含一个冒号：deviceId:token</Text> : null}
+        </>
+      )}
 
       <Text style={styles.label}>默认房间</Text>
       <TextInput
@@ -94,6 +157,8 @@ export function SettingsScreen({
         <Switch
           value={draft.notifications}
           onValueChange={(value) => update({ notifications: value })}
+          trackColor={{ true: rgb(color.accentDeep), false: rgb(color.surfaceSunken) }}
+          thumbColor={rgb(color.accent)}
         />
       </View>
 
@@ -144,8 +209,9 @@ export function SettingsScreen({
       ) : null}
 
       <Text style={styles.footnote}>
-        v1 的通知依赖 App 进程存活；常驻前台服务尚未接入（计划中的 M4）。
-        上游历史由中继影子库提供，中继停机期间的空白无法补回。
+        {direct
+          ? '上游每条消息都会整段重放最近 100 条，重连不会丢记录，也靠内容去重。'
+          : '上游历史由中继影子库提供，中继停机期间的空白无法补回。'}
       </Text>
     </ScrollView>
   );

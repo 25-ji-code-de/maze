@@ -1,0 +1,543 @@
+/*
+ * Nightcord Relay - 第三方客户端（Expo）
+ * Copyright (C) 2026 The 25-ji-code-de Team
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * 直连官方后端（chat.nightcord.de5.net）。协议以 nightcord/backend/src/chat.ts 为准：
+ *
+ *   - 一房间一条连接，URL = {origin}/api/room/{room}/websocket，没有 sub 概念
+ *   - 握手头必须带 origin（服务端按白名单校验，不在里面直接 403），
+ *     访客还要带 __Host-nightcord_guest
+ *   - 首帧 {name}（访客）或 {accessToken}（SEKAI Pass）
+ *   - 服务端先逐条重放最多 100 条历史，再发 {ready}；**入站不分 ready 前后**
+ *   - 消息帧 {name, message, timestamp, user}，user 是完整 profile，
+ *     所以「哪条是我发的」直接比 user.id，不靠昵称
+ *   - 没有 ack、没有 seq：不存在「未确认」这回事，重连时重放会把自己的消息带回来
+ *   - 心跳只能走 WebSocket 协议层 ping，应用层发帧会被当成聊天正文
+ */
+
+import { MESSAGE_MAX_LENGTH, type Settings, WEB_ORIGIN } from '../config';
+import {
+  addOutbox,
+  appendMessage,
+  countUnread,
+  getLastSeq,
+  getReadSeq,
+  listMessages,
+  listOutbox,
+  messagesSince,
+  removeOutbox,
+  setReadSeq,
+  type StoredMessage,
+} from '../db';
+import { getViewingRoom } from '../notify';
+import { isMentioned } from '../sekai/mention.ts';
+import { chatStore } from '../store';
+import { ensureGuestSession } from './guest-session';
+import { deliver } from './inbox';
+
+const RECONNECT_MIN_MS = 1_000;
+const RECONNECT_MAX_MS = 30_000;
+/** 上游不给我们发任何应用层心跳，静默这么久就当连接已死。 */
+const SILENCE_LIMIT_MS = 75_000;
+const WATCHDOG_MS = 25_000;
+
+type Profile = {
+  id: string;
+  displayName: string;
+  username?: string;
+  authenticated?: boolean;
+  avatarUrl?: string | null;
+};
+
+type Link = {
+  room: string;
+  ws: WebSocket | null;
+  ready: boolean;
+  gen: number;
+  attempt: number;
+  lastFrameAt: number;
+  guestExpiresAt: number;
+  watchdog: ReturnType<typeof setInterval> | null;
+  reconnectTimer: ReturnType<typeof setTimeout> | null;
+  /** guest_session_required 只重试一次，第二次就认输 */
+  guestRecoveries: number;
+  /** auth_invalid / 4001 之后不再重连，等人重新设置 */
+  dead: boolean;
+};
+
+/** RN 的 WebSocket 支持第三参数传 headers（真机上就是握手的请求头），但 DOM 的类型里没有。 */
+const RNWebSocket = WebSocket as unknown as new (
+  url: string,
+  protocols?: string | string[] | null,
+  options?: { headers?: Record<string, string> },
+) => WebSocket;
+
+function openSocket(url: string, headers: Record<string, string>): WebSocket {
+  return new RNWebSocket(url, null, { headers });
+}
+
+export class UpstreamClient {
+  private settings: Settings | null = null;
+  /** 落库分区用：直连的上游地址自成一套，与中继的记录互不覆盖 */
+  private source = '';
+  private links = new Map<string, Link>();
+  private profile: Profile | null = null;
+  private stopped = true;
+  /** 本次进程里已经交给 socket 的待发消息，避免重连时重复投递 */
+  private handedOff = new Set<string>();
+
+  connect(settings: Settings): void {
+    this.disconnect();
+    this.settings = settings;
+    this.source = settings.upstreamOrigin;
+    this.stopped = false;
+
+    chatStore.set({
+      rooms: [...settings.rooms],
+      activeRoom: settings.room,
+      messages: [],
+      pending: [],
+      unread: {},
+      mentions: {},
+    });
+
+    void (async () => {
+      await this.loadRoom(settings.room);
+      await this.refreshUnread();
+      if (this.stopped) return;
+      for (const room of settings.rooms) this.openRoom(room);
+    })();
+  }
+
+  disconnect(): void {
+    this.stopped = true;
+    for (const link of this.links.values()) this.closeLink(link);
+    this.links.clear();
+    this.handedOff.clear();
+    this.profile = null;
+    if (chatStore.getState().status !== 'idle') {
+      chatStore.set({ status: 'idle', upstream: 'unknown', detail: '' });
+    }
+  }
+
+  /** 切房间只换视图：直连是每房间一条连接，别的房间还在收。 */
+  async switchRoom(room: string): Promise<void> {
+    const settings = this.settings;
+    if (!settings) return;
+    this.settings = { ...settings, room };
+    chatStore.set({ activeRoom: room, messages: [], pending: [], detail: '' });
+    await this.loadRoom(room);
+    await this.markRead(room);
+    await this.refreshPending(room);
+  }
+
+  /** 加入房间 = 直接连上去（官方后端按名字自动建房间，不需要先登记）。 */
+  async addRoom(room: string): Promise<void> {
+    const settings = this.settings;
+    if (!settings) return;
+    if (this.settings?.rooms.includes(room)) {
+      await this.switchRoom(room);
+      return;
+    }
+    this.settings = { ...settings, rooms: [...settings.rooms, room] };
+    chatStore.set({ rooms: this.settings.rooms });
+    this.openRoom(room);
+    await this.switchRoom(room);
+  }
+
+  async send(body: string): Promise<void> {
+    const settings = this.settings;
+    const room = settings?.room;
+    const trimmed = body.trim();
+    if (!settings || !room || !trimmed) return;
+    if (trimmed.length > MESSAGE_MAX_LENGTH) {
+      chatStore.set({ detail: `正文超过 ${MESSAGE_MAX_LENGTH} 个字符，上游会拒收` });
+      return;
+    }
+
+    const cmsgId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    await addOutbox({ cmsgId, room, body: trimmed, createdAt: Date.now() });
+    await this.refreshPending(room);
+    this.flushOutbox(room);
+  }
+
+  async markRoomRead(room: string): Promise<void> {
+    await this.markRead(room);
+    chatStore.setMentions(room, 0);
+  }
+
+  // --- 连接 ---------------------------------------------------------------
+
+  private openRoom(room: string): void {
+    if (this.stopped || !this.settings) return;
+    let link = this.links.get(room);
+    if (link?.ws) return;
+    if (!link) {
+      link = {
+        room,
+        ws: null,
+        ready: false,
+        gen: 0,
+        attempt: 0,
+        lastFrameAt: 0,
+        guestExpiresAt: 0,
+        watchdog: null,
+        reconnectTimer: null,
+        guestRecoveries: 0,
+        dead: false,
+      };
+      this.links.set(room, link);
+    }
+    link.gen += 1;
+    chatStore.set({ status: 'connecting' });
+    void this.openSocket(link, link.gen);
+  }
+
+  private async openSocket(link: Link, gen: number): Promise<void> {
+    if (this.stopped || !this.settings || link.dead) return;
+
+    let cookie: string;
+    let guestExpiresAt: number;
+    try {
+      const session = await ensureGuestSession(this.source);
+      cookie = session.cookie;
+      guestExpiresAt = session.expiresAt;
+    } catch (error) {
+      chatStore.set({ status: 'auth_failed', detail: String(error instanceof Error ? error.message : error) });
+      this.scheduleReconnect(link, gen);
+      return;
+    }
+    if (this.stopped || link.gen !== gen) return;
+    link.guestExpiresAt = guestExpiresAt;
+
+    let ws: WebSocket;
+    try {
+      ws = openSocket(`${this.source}/api/room/${encodeURIComponent(link.room)}/websocket`, {
+        origin: WEB_ORIGIN,
+        cookie,
+      });
+    } catch (error) {
+      chatStore.set({ status: 'offline', detail: `无法创建连接：${String(error)}` });
+      this.scheduleReconnect(link, gen);
+      return;
+    }
+
+    link.ws = ws;
+    link.lastFrameAt = Date.now();
+
+    ws.onopen = () => {
+      if (link.gen !== gen || this.stopped) return;
+      link.attempt = 0;
+      const name = this.settings?.name.trim() ?? '';
+      try {
+        // 访客首帧带昵称；拿到 SEKAI Pass 之后这里换成 { accessToken }
+        ws.send(JSON.stringify(name ? { name } : {}));
+      } catch {
+        /* close 回调会接手 */
+      }
+      this.startWatchdog(link, gen);
+    };
+
+    ws.onmessage = (event) => {
+      if (link.gen !== gen) return;
+      link.lastFrameAt = Date.now();
+      this.handleFrame(link, String(event.data));
+    };
+
+    ws.onclose = () => {
+      if (link.gen !== gen) return;
+      link.ws = null;
+      link.ready = false;
+      this.stopWatchdog(link);
+      chatStore.set({ status: 'offline' });
+      this.scheduleReconnect(link, gen);
+    };
+
+    ws.onerror = () => {
+      if (link.gen !== gen) return;
+      chatStore.set({ detail: '连接出错，正在重试' });
+    };
+  }
+
+  private closeLink(link: Link): void {
+    link.gen += 1;
+    this.stopWatchdog(link);
+    if (link.reconnectTimer) {
+      clearTimeout(link.reconnectTimer);
+      link.reconnectTimer = null;
+    }
+    const ws = link.ws;
+    link.ws = null;
+    link.ready = false;
+    if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onclose = null;
+      ws.onerror = null;
+      try {
+        ws.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  private scheduleReconnect(link: Link, gen: number): void {
+    if (this.stopped || link.dead || link.reconnectTimer) return;
+    const base = Math.min(RECONNECT_MAX_MS, RECONNECT_MIN_MS * 2 ** link.attempt);
+    link.attempt += 1;
+    const delay = Math.round(base * (0.8 + Math.random() * 0.4));
+    link.reconnectTimer = setTimeout(() => {
+      link.reconnectTimer = null;
+      if (this.stopped || link.gen !== gen) return;
+      void this.openSocket(link, gen);
+    }, delay);
+  }
+
+  private startWatchdog(link: Link, gen: number): void {
+    this.stopWatchdog(link);
+    link.watchdog = setInterval(() => {
+      if (link.gen !== gen || !link.ws) return;
+      if (Date.now() - link.lastFrameAt > SILENCE_LIMIT_MS) {
+        // 静默太久：不是没有心跳（上游不发应用层心跳），而是这条路已经死了
+        try {
+          link.ws.close();
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+      if (link.guestExpiresAt && Date.now() >= link.guestExpiresAt) {
+        // 访客凭据过期：重开一条（会重新取会话），别在过期身份上继续发
+        try {
+          link.ws.close();
+        } catch {
+          /* ignore */
+        }
+      }
+    }, WATCHDOG_MS);
+  }
+
+  private stopWatchdog(link: Link): void {
+    if (link.watchdog) {
+      clearInterval(link.watchdog);
+      link.watchdog = null;
+    }
+  }
+
+  // --- 帧 -----------------------------------------------------------------
+
+  private handleFrame(link: Link, raw: string): void {
+    let frame: Record<string, unknown>;
+    try {
+      frame = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    // 服务端的错误帧是 {error, code}，先按 code 分派
+    if (typeof frame.code === 'string') {
+      this.handleCode(link, frame.code, typeof frame.error === 'string' ? frame.error : '');
+      return;
+    }
+
+    const user = frame.user as Profile | undefined;
+    if (user?.id) this.setProfile(user);
+
+    if (frame.type === 'session') {
+      link.guestExpiresAt = Number(frame.guestExpiresAt) || link.guestExpiresAt;
+      return;
+    }
+
+    if (frame.ready) {
+      const firstSync = !link.ready;
+      link.ready = true;
+      link.guestRecoveries = 0;
+      chatStore.set({ status: 'online', detail: '' });
+      if (firstSync) void this.settleBacklog(link.room);
+      this.flushOutbox(link.room);
+      return;
+    }
+
+    // 在场变化先不展示：房间头部只有「在线/离线」，成员列表是后面的事
+    if (typeof frame.joined === 'string' || typeof frame.quit === 'string') return;
+    if (frame.type === 'profile') return;
+
+    if (typeof frame.message === 'string' && typeof frame.timestamp === 'number') {
+      void this.handleMessage(link, frame, user);
+      return;
+    }
+
+    if (typeof frame.error === 'string') chatStore.set({ detail: frame.error });
+  }
+
+  private handleCode(link: Link, code: string, error: string): void {
+    switch (code) {
+      case 'guest_session_required': {
+        link.ready = false;
+        if (link.guestRecoveries >= 1) {
+          link.dead = true;
+          this.closeLink(link);
+          chatStore.set({
+            status: 'auth_failed',
+            detail: '无法保存访客身份：请检查系统是否限制了应用的网络存储，或改用 SEKAI Pass 登录',
+          });
+          return;
+        }
+        link.guestRecoveries += 1;
+        void this.reconnectWithFreshSession(link);
+        return;
+      }
+      case 'rate_limited':
+        chatStore.set({ detail: '发送太快，稍后再试' });
+        return;
+      case 'guest_unavailable':
+        chatStore.set({ detail: '上游暂时拿不到访客身份，正在重试' });
+        return;
+      case 'auth_required':
+        // 访客态不会出现；SEKAI Pass 接入后这里改成刷新 token 重发
+        void this.reconnectWithFreshSession(link);
+        return;
+      case 'auth_invalid':
+        link.dead = true;
+        this.closeLink(link);
+        chatStore.set({ status: 'auth_failed', detail: error || '登录已失效，请重新登录' });
+        return;
+      case 'auth_unavailable':
+        chatStore.set({ detail: '上游认证服务暂时不可用' });
+        return;
+      default:
+        chatStore.set({ detail: error || code });
+    }
+  }
+
+  private async reconnectWithFreshSession(link: Link): Promise<void> {
+    this.closeLink(link);
+    const gen = link.gen;
+    try {
+      await ensureGuestSession(this.source, true);
+    } catch (error) {
+      chatStore.set({ detail: String(error instanceof Error ? error.message : error) });
+    }
+    if (this.stopped || link.gen !== gen) return;
+    void this.openSocket(link, gen);
+  }
+
+  private async handleMessage(link: Link, frame: Record<string, unknown>, user?: Profile): Promise<void> {
+    const settings = this.settings;
+    if (!settings) return;
+
+    const body = String(frame.message);
+    const ts = Number(frame.timestamp);
+    // 服务端每条消息都带 profile.id：比昵称可靠，重名也不会认错
+    const self = !!user?.id && user.id === this.profile?.id;
+    const sender = (user?.displayName || (typeof frame.name === 'string' ? frame.name : '')).trim();
+
+    const seq = await appendMessage(this.source, link.room, { ts, sender, body, self });
+    if (seq === null) {
+      // 重放：库里已经有了，游标和未读都不该被推动
+      if (self) await this.settleOutbox(link.room, body);
+      return;
+    }
+
+    const stored: StoredMessage = { source: this.source, room: link.room, seq, ts, sender, body, self };
+    // ready 之前到的都是服务端重放的历史（最多 100 条），按 backlog 处理：不弹通知
+    await deliver(settings, stored, this.profile?.displayName ?? '', { notify: link.ready });
+    if (self) await this.settleOutbox(link.room, body);
+  }
+
+  private setProfile(user: Profile): void {
+    const changed = this.profile?.id !== user.id || this.profile?.displayName !== user.displayName;
+    this.profile = { ...this.profile, ...user };
+    if (changed) chatStore.set({ identity: user.displayName });
+  }
+
+  // --- 待发队列 -----------------------------------------------------------
+
+  /**
+   * 把待发消息交给 socket。没有 ack 可等，所以「已交出」只记在内存里：
+   * 进程活着时重连不会重复投递；进程被杀之后重开属于至少一次投递。
+   */
+  private flushOutbox(room: string): void {
+    const link = this.links.get(room);
+    if (!link?.ready || !link.ws) return;
+    void (async () => {
+      for (const item of await listOutbox(room)) {
+        if (this.handedOff.has(item.cmsgId)) continue;
+        try {
+          link.ws?.send(JSON.stringify({ message: item.body }));
+          this.handedOff.add(item.cmsgId);
+        } catch {
+          return;
+        }
+      }
+    })();
+  }
+
+  /**
+   * 首次连上这台上游：把重放下来的历史整体算作已读。
+   * 判据是「这个 source 的已读游标还是 0」——为 0 说明从没读过，不是「有未读」。
+   */
+  private async settleBacklog(room: string): Promise<void> {
+    const read = await getReadSeq(this.source, room);
+    if (read !== 0) return;
+    const last = await getLastSeq(this.source, room);
+    if (last <= 0) return;
+    await setReadSeq(this.source, room, last);
+    chatStore.setUnread(room, 0);
+    chatStore.setMentions(room, 0);
+  }
+
+  /** 看到自己那条回显，就把对应的待发项撤掉。 */
+  private async settleOutbox(room: string, body: string): Promise<void> {
+    for (const item of await listOutbox(room)) {
+      if (item.body !== body) continue;
+      this.handedOff.delete(item.cmsgId);
+      await removeOutbox(item.cmsgId);
+      break;
+    }
+    await this.refreshPending(room);
+  }
+
+  private async refreshPending(room: string): Promise<void> {
+    if (room !== this.settings?.room) return;
+    chatStore.set({ pending: await listOutbox(room) });
+  }
+
+  // --- 本地状态 -----------------------------------------------------------
+
+  private async loadRoom(room: string): Promise<void> {
+    const cached = await listMessages(room, 200);
+    if (cached.length) chatStore.mergeMessages(cached);
+    // 首次连上这台上游时，把它已有的历史当作已读，否则会显示 99+ 的假未读
+    if ((await getReadSeq(this.source, room)) === 0) {
+      const last = await getLastSeq(this.source, room);
+      if (last > 0) await setReadSeq(this.source, room, last);
+    }
+  }
+
+  private async markRead(room: string): Promise<void> {
+    const last = await getLastSeq(this.source, room);
+    if (last > 0) await setReadSeq(this.source, room, last);
+    chatStore.setUnread(room, 0);
+  }
+
+  private async refreshUnread(): Promise<void> {
+    for (const room of this.settings?.rooms ?? []) {
+      chatStore.setUnread(room, await countUnread(this.source, room));
+      await this.refreshMentions(room);
+    }
+  }
+
+  private async refreshMentions(room: string): Promise<void> {
+    const identity = this.profile?.displayName;
+    if (!identity) return;
+    const since = await getReadSeq(this.source, room);
+    const unread = await messagesSince(this.source, room, since, 200);
+    const count = unread.filter((message) => !message.self && isMentioned(message.body, identity)).length;
+    chatStore.setMentions(room, count);
+  }
+}
+
+export const upstreamClient = new UpstreamClient();
