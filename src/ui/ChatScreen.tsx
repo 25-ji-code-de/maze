@@ -18,7 +18,7 @@ import { MESSAGE_MAX_LENGTH, type Settings } from '../config';
 import { listMessages, type StoredMessage } from '../db';
 import { chatClient } from '../net/client';
 import { isMentioned } from '../sekai/mention.ts';
-import { SekaiText } from '../sekai/render';
+import { SekaiBody } from '../sekai/render';
 import { setViewingRoom } from '../notify';
 import { chatStore, type Status } from '../store';
 import { color, radius, rgb, text, weight } from './theme';
@@ -125,7 +125,7 @@ export function ChatScreen({
                 <Text style={[styles.sender, item.self && styles.self]}>{item.sender || '未知'}</Text>
                 {mine ? <Text style={styles.mentionTag}>@你</Text> : null}
               </View>
-              <SekaiText body={item.body} style={styles.body} />
+              <SekaiBody body={item.body} style={styles.body} />
             </View>
           );
         }}

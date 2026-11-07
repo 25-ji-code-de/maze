@@ -3,35 +3,38 @@
  * Copyright (C) 2026 The 25-ji-code-de Team
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * 最小渲染层：只覆盖「能看懂在说什么」所需的子集。
- * 网页端 renderSekaiTokenV2 依赖 DOM，不能移植；这里用 RN 组件重写。
+ * SEKAiv2 渲染层。网页端的 renderSekaiTokenV2 依赖 DOM，这里用 RN 组件重写；
+ * 分词仍然共用 tokenize.ts（与网页端逐行等价、有差分测试）。
+ *
+ * 结构上的关键一点：RN 不能把 <View> 塞进 <Text>，所以一条消息要拆成
+ * 「行内片段」和「块级元素」两类兄弟节点：
+ *   行内：文字、mention、format/color/truecolor、行内剧透
+ *   块级：图片、贴纸、文件、音频、链接卡、回复、代码块
+ * 一路扫描 token，遇到块级就把手里攒的行内片段封成一个 <Text>。
  */
 
 import { useMemo } from 'react';
-import { type StyleProp, StyleSheet, Text, type TextStyle } from 'react-native';
-import { color, font, rgb } from '../ui/theme';
+import { type StyleProp, StyleSheet, Text, type TextStyle, View } from 'react-native';
+import { color, font, rgb, space, text } from '../ui/theme';
+import { SekaiImage } from './components/SekaiImage';
+import { SekaiStamp } from './components/SekaiStamp';
+import { groupTokens, isBlockType, singleStampIndex } from './group';
 import { type SekaiToken, type Token, tokenize } from './tokenize';
 
 const INLINE_PATTERN = /(\*\*[^*]+\*\*|\*[^*]+\*|~~[^~]+~~|`[^`]+`)/g;
 
+/** 暂时只做占位、等 C7 补齐的类型。 */
 const PLACEHOLDER: Record<string, string> = {
-  image: '[图片]',
-  img: '[图片]',
-  files: '[文件]',
-  file: '[文件]',
-  stamp: '[贴纸]',
-  sticker: '[贴纸]',
   audio: '[音频]',
   music: '[音频]',
+  files: '[文件]',
+  file: '[文件]',
   embed: '[链接]',
   link: '[链接]',
-  reply: '↩ ',
-  re: '↩ ',
-  signal: '',
 };
 
-function renderInline(text: string, prefix: string) {
-  return text.split(INLINE_PATTERN).map((part, index) => {
+function renderInline(text_: string, prefix: string) {
+  return text_.split(INLINE_PATTERN).map((part, index) => {
     const key = `${prefix}-${index}`;
     if (!part) return null;
     if (part.startsWith('**') && part.endsWith('**')) {
@@ -66,23 +69,16 @@ function renderInline(text: string, prefix: string) {
   });
 }
 
-function renderToken(token: Token, index: number) {
+function renderInlineToken(token: Token, index: number) {
   if (token.type === 'text') return renderInline(token.content, `text-${index}`);
   const sekai = token as SekaiToken;
-  const placeholder = PLACEHOLDER[sekai.sekaiType];
 
-  if (placeholder !== undefined) {
-    if (!placeholder) return null;
-    return (
-      <Text key={`tok-${index}`} style={styles.muted}>
-        {placeholder}
-      </Text>
-    );
-  }
   if (sekai.sekaiType === 'mention') {
+    const type = (sekai.desc.type || 'user').toLowerCase();
+    const display = sekai.desc.display || sekai.payload || type;
     return (
       <Text key={`tok-${index}`} style={styles.mention}>
-        {sekai.desc.display || sekai.payload}
+        {type === 'all' ? '@everyone' : `@${display}`}
       </Text>
     );
   }
@@ -93,23 +89,79 @@ function renderToken(token: Token, index: number) {
       </Text>
     );
   }
-  if (sekai.sekaiType === 'format' || sekai.sekaiType === 'color' || sekai.sekaiType === 'truecolor') {
-    return renderInline(sekai.payload, `fmt-${index}`);
+  if (
+    sekai.sekaiType === 'format' ||
+    sekai.sekaiType === 'color' ||
+    sekai.sekaiType === 'truecolor'
+  ) {
+    return <Text key={`tok-${index}`}>{renderInline(sekai.payload, `fmt-${index}`)}</Text>;
   }
   // 未知类型 / X-* 按规范 §10.2 原样显示
   return <Text key={`tok-${index}`}>{sekai.raw}</Text>;
 }
 
-export function SekaiText({ body, style }: { body: string; style?: StyleProp<TextStyle> }) {
+function renderBlock(token: SekaiToken, index: number, single: boolean) {
+  const key = `block-${index}`;
+
+  if (token.sekaiType === 'image' || token.sekaiType === 'img') {
+    // v1 的 alt 在 metadata[0] 里
+    const desc = token.version === 1 ? { ...token.desc, alt: token.metadata[0] ?? '' } : token.desc;
+    return <SekaiImage key={key} payload={token.payload} desc={desc} />;
+  }
+  if (token.sekaiType === 'stamp' || token.sekaiType === 'sticker') {
+    return <SekaiStamp key={key} payload={token.payload} desc={token.desc} single={single} />;
+  }
+
+  const placeholder = PLACEHOLDER[token.sekaiType];
+  if (placeholder) {
+    return (
+      <Text key={key} style={styles.placeholder}>
+        {placeholder}
+      </Text>
+    );
+  }
+  return (
+    <Text key={key} style={styles.placeholder}>
+      {token.raw}
+    </Text>
+  );
+}
+
+/**
+ * 一条消息的正文。`style` 只管文字（块级元素自己管外观）。
+ */
+export function SekaiBody({
+  body,
+  style,
+}: {
+  body: string;
+  style?: StyleProp<TextStyle>;
+}) {
   const tokens = useMemo(() => tokenize(body), [body]);
-  return <Text style={style}>{tokens.map(renderToken)}</Text>;
+  const single = useMemo(() => singleStampIndex(tokens) !== null, [tokens]);
+  const groups = useMemo(() => groupTokens(tokens), [tokens]);
+
+  return (
+    <View style={styles.container}>
+      {groups.map((group, index) =>
+        group.kind === 'inline' ? (
+          <Text key={`g-${index}`} style={style}>
+            {group.tokens.map(renderInlineToken)}
+          </Text>
+        ) : (
+          renderBlock(group.token, index, single)
+        ),
+      )}
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
+  container: { flexShrink: 1 },
   bold: { fontWeight: '700' },
   italic: { fontStyle: 'italic' },
   strike: { textDecorationLine: 'line-through' },
   code: { fontFamily: font.mono },
-  muted: { color: rgb(color.fgMuted) },
   mention: { color: rgb(color.accent), fontWeight: '600' },
+  placeholder: { color: rgb(color.fgMuted), fontSize: text.lg, marginVertical: space.xxs },
 });
