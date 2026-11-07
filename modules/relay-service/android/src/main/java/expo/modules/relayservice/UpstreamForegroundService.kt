@@ -142,6 +142,9 @@ class UpstreamForegroundService : Service() {
         startForegroundCompat()
         stopped = false
         running = true
+        // 可能是换了身份（登录/登出）或改了房间：旧 socket 必须拆掉重连，
+        // 否则会继续以原来的身份说话
+        resetLinks()
         openAll(rooms)
         return START_STICKY
       }
@@ -191,6 +194,21 @@ class UpstreamForegroundService : Service() {
       .build()
     client = built
     return built
+  }
+
+  /** 拆掉现有连接（换身份/换房间时用）。 */
+  private fun resetLinks() {
+    links.values.forEach { link ->
+      link.gen += 1
+      link.ready = false
+      link.dead = false
+      link.attempt = 0
+      link.guestRecoveries = 0
+      link.queued.clear()
+      link.socket?.close(1000, "identity changed")
+      link.socket = null
+    }
+    links.clear()
   }
 
   private fun openAll(rooms: List<String>) {
@@ -246,12 +264,29 @@ class UpstreamForegroundService : Service() {
 
   private fun connect(link: RoomLink, myGen: Int) {
     if (stopped || link.dead) return
+    // 登录过就用正式身份；换不到 token 绝不偷偷降级成访客——那会以别人的名字说话
+    if (SekaiPass.authenticated) {
+      SekaiPass.accessToken(false) { token ->
+        if (token == null) {
+          Log.w(TAG, "拿不到 SEKAI Pass token，本房间暂不连接")
+          return@accessToken
+        }
+        if (stopped || myGen != link.gen) return@accessToken
+        openSocket(link, myGen, token, null)
+      }
+      return
+    }
+    ensureGuestSession { ok ->
+      if (!ok || stopped || myGen != link.gen) return@ensureGuestSession
+      openSocket(link, myGen, null, cookie)
+    }
+  }
+
+  private fun openSocket(link: RoomLink, myGen: Int, token: String?, cookie: String?) {
     val url = "$origin/api/room/${Uri.encode(link.room)}/websocket"
-    val request = Request.Builder()
-      .url(url)
-      .header("origin", WEB_ORIGIN)
-      .header("cookie", cookie)
-      .build()
+    val builder = Request.Builder().url(url).header("origin", WEB_ORIGIN)
+    if (cookie != null) builder.header("cookie", cookie)
+    val request = builder.build()
 
     link.lastFrameAt = System.currentTimeMillis()
     val socket = okHttp().newWebSocket(request, object : WebSocketListener() {
@@ -261,7 +296,13 @@ class UpstreamForegroundService : Service() {
           return
         }
         link.attempt = 0
-        webSocket.send(JSONObject().apply { put("name", name) }.toString())
+        // 认证态首帧带 token；访客态才发名字
+        val hello = if (token != null) {
+          JSONObject().put("accessToken", token)
+        } else {
+          JSONObject().put("name", name)
+        }
+        webSocket.send(hello.toString())
       }
 
       override fun onMessage(webSocket: WebSocket, text: String) {
@@ -364,9 +405,22 @@ class UpstreamForegroundService : Service() {
       "auth_invalid" -> {
         link.dead = true
         link.ready = false
-        Log.w(TAG, "[${link.room}] 登录失效，停止重连")
+        Log.w(TAG, "[${link.room}] 登录失效，停止重连，需要重新登录")
       }
-      "auth_required", "auth_unavailable", "guest_unavailable", "rate_limited" -> {
+      "auth_required" -> {
+        // auth lease 只有 5 分钟：在同一条 socket 上换 token，不用重连
+        link.ready = false
+        if (!SekaiPass.authenticated) return
+        SekaiPass.accessToken(force = true) { token ->
+          if (token == null) {
+            Log.w(TAG, "[${link.room}] token 刷新失败")
+            return@accessToken
+          }
+          val frame = JSONObject().put("type", "auth").put("accessToken", token).toString()
+          links.values.forEach { each -> each.socket?.send(frame) }
+        }
+      }
+      "auth_unavailable", "guest_unavailable", "rate_limited" -> {
         link.ready = false
         Log.w(TAG, "[${link.room}] 服务端 code=$code")
       }

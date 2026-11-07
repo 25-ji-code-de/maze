@@ -14,9 +14,10 @@ class RelayServiceModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("RelayService")
 
-    Events("onFrame", "onState")
+    Events("onFrame", "onState", "onAuth")
 
     OnCreate {
+      appContext.reactContext?.let { SekaiPass.attach(it) }
       RelayBus.frameListener = { raw, room -> sendEvent("onFrame", mapOf("raw" to raw, "room" to (room ?: ""))) }
       RelayBus.stateListener = { state -> sendEvent("onState", mapOf("state" to state)) }
     }
@@ -27,6 +28,61 @@ class RelayServiceModule : Module() {
     }
 
     Function("isAvailable") { true }
+
+    // --- SEKAI Pass -----------------------------------------------------
+
+    /** 当前登录态；未登录时 authenticated=false。 */
+    Function("authState") { SekaiPass.state() }
+
+    /**
+     * 开始登录：起本地回环监听，返回要在系统浏览器里打开的授权地址。
+     * 结果通过 onAuth 事件回来（{ok, message, state}）。
+     */
+    Function("beginLogin") {
+      val context = appContext.reactContext ?: return@Function ""
+      SekaiPass.attach(context)
+      val (verifier, challenge) = SekaiPass.createPkce()
+      val expected = SekaiPass.createState()
+      val started = LoopbackLogin.start { query ->
+        val code = query["code"]
+        val returned = query["state"]
+        val error = query["error"]
+        if (error != null || code == null || returned != expected) {
+          // 只记长度和是否相等，别把授权码写进日志
+          android.util.Log.w(
+            "NightcordPass",
+            "callback rejected: error=$error codeLen=${code?.length ?: 0} stateMatch=${returned == expected}",
+          )
+          sendEvent(
+            "onAuth",
+            mapOf(
+              "ok" to false,
+              "message" to (error ?: if (code == null) "没有拿到授权码" else "state 不匹配，已忽略"),
+            ),
+          )
+          return@start
+        }
+        android.util.Log.i("NightcordPass", "callback accepted, exchanging code (len=${code.length})")
+        SekaiPass.exchangeCode(code, verifier) { ok, message ->
+          android.util.Log.i("NightcordPass", "exchange done ok=$ok msg=$message")
+          sendEvent("onAuth", mapOf("ok" to ok, "message" to message, "state" to SekaiPass.state()))
+        }
+      }
+      if (!started) {
+        sendEvent("onAuth", mapOf("ok" to false, "message" to "本地端口 53682 绑不上（可能被占用）"))
+        return@Function ""
+      }
+      SekaiPass.authorizeUrl(expected, challenge)
+    }
+
+    Function("cancelLogin") { LoopbackLogin.stop() }
+
+    Function("logout") {
+      LoopbackLogin.stop()
+      SekaiPass.logout {
+        sendEvent("onAuth", mapOf("ok" to true, "message" to "已登出", "state" to SekaiPass.state()))
+      }
+    }
 
     Function("isRunning") { RelayForegroundService.running }
 

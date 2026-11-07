@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, BackHandler, Linking, StyleSheet } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { type Settings, isConfigured, loadSettings, normalizeRoom, saveSettings } from './src/config';
-import { chatClient } from './src/net/client';
+import { chatClient, flushPendingReconnect } from './src/net/client';
 import { ensureNotificationPermission, setAppActive } from './src/notify';
 import { BrandWordmark } from './src/ui/Brand';
 import { color, rgb } from './src/ui/theme';
@@ -142,6 +142,8 @@ export default function App() {
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (next) => {
       setAppActive(next === 'active');
+      // 登录/登出是在浏览器里完成的，回到前台才有条件拉起前台服务
+      if (next === 'active') flushPendingReconnect();
     });
     return () => subscription.remove();
   }, []);

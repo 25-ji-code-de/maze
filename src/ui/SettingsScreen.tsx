@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import {
   DEFAULT_UPSTREAM_ORIGIN,
@@ -17,7 +17,8 @@ import {
   randomGuestName,
   saveSettings,
 } from '../config';
-import { chatClient } from '../net/client';
+import { chatClient, requestReconnect } from '../net/client';
+import * as sekaiPass from '../net/sekai-pass';
 import { ensureNotificationPermission, notifyMessage } from '../notify';
 import { alpha, color, radius, rgb } from './theme';
 
@@ -35,6 +36,36 @@ export function SettingsScreen({
 }) {
   const [draft, setDraft] = useState<Settings>(settings);
   const [error, setError] = useState('');
+  const [auth, setAuth] = useState<sekaiPass.AuthState>(() => sekaiPass.current());
+  const [authBusy, setAuthBusy] = useState(false);
+  const canLogin = sekaiPass.isSupported();
+
+  useEffect(() => sekaiPass.subscribe(setAuth), []);
+
+  const signIn = async () => {
+    setError('');
+    setAuthBusy(true);
+    try {
+      setAuth(await sekaiPass.login());
+      // 换了身份就得重连：房间里的名字和后端判定的 self 都跟着变。
+      // 登录是在浏览器里完成的，回来时 App 还在后台，所以交给 requestReconnect 判断时机。
+      requestReconnect(settings);
+    } catch (failure) {
+      setError(String(failure instanceof Error ? failure.message : failure));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const signOut = async () => {
+    setAuthBusy(true);
+    try {
+      setAuth(await sekaiPass.logout());
+      requestReconnect(settings);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
 
   const update = (patch: Partial<Settings>) => setDraft((prev) => ({ ...prev, ...patch }));
 
@@ -103,6 +134,35 @@ export function SettingsScreen({
             autoCapitalize="none"
             autoCorrect={false}
           />
+
+          <Text style={styles.label}>SEKAI Pass</Text>
+          {auth.authenticated ? (
+            <View style={styles.authRow}>
+              <Text style={styles.authName} numberOfLines={1}>
+                {auth.displayName || '已登录'}
+              </Text>
+              <Pressable onPress={signOut} disabled={authBusy} hitSlop={8}>
+                <Text style={styles.authAction}>{authBusy ? '处理中…' : '登出'}</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <Pressable
+              style={[styles.authButton, !canLogin && styles.authButtonDisabled]}
+              onPress={signIn}
+              disabled={!canLogin || authBusy}
+            >
+              <Text style={styles.authButtonText}>
+                {authBusy ? '等待浏览器完成授权…' : '用 SEKAI Pass 登录'}
+              </Text>
+            </Pressable>
+          )}
+          <Text style={styles.hint}>
+            {!canLogin
+              ? '当前环境没有原生模块（Expo Go），只能用访客身份。'
+              : auth.authenticated
+                ? '已用账号身份连上游：房间里显示账号名，token 由原生层在后台自动续期。'
+                : '不登录就以访客身份进房间，用下面的昵称。登录后会打开系统浏览器授权一次。'}
+          </Text>
 
           <Text style={styles.label}>昵称</Text>
           <TextInput
@@ -251,6 +311,25 @@ const styles = StyleSheet.create({
   inputBad: { borderWidth: 1, borderColor: rgb(color.danger) },
   hint: { color: rgb(color.fgSubtle), fontSize: 12, lineHeight: 17 },
   hintBad: { color: rgb(color.danger), fontSize: 12 },
+  authRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: rgb(color.surfaceSunken),
+    borderRadius: radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+  },
+  authName: { flexShrink: 1, color: rgb(color.fg), fontSize: 14 },
+  authAction: { color: rgb(color.accent), fontSize: 13 },
+  authButton: {
+    backgroundColor: rgb(color.accentFill),
+    borderRadius: radius.md,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  authButtonDisabled: { opacity: 0.5 },
+  authButtonText: { color: rgb(color.fgOnAccent), fontWeight: '600', fontSize: 14 },
   modeRow: { marginTop: 12, gap: 8 },
   modeGroup: { flexDirection: 'row', gap: 8 },
   modeButton: {

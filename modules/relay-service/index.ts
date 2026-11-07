@@ -23,6 +23,19 @@ type NativeRelayModule = {
   stopUpstream(): void;
   sendUpstream(room: string, text: string): boolean;
   guestCookie(): string;
+  authState(): AuthState;
+  beginLogin(): string;
+  cancelLogin(): void;
+  logout(): void;
+};
+
+/** SEKAI Pass 登录态。凭据本身留在原生层，这里只有展示用的信息。 */
+export type AuthState = {
+  authenticated: boolean;
+  displayName: string;
+  sub: string;
+  avatarUrl: string | null;
+  expiresAt: number;
 };
 
 let native: NativeRelayModule | null = null;
@@ -37,6 +50,7 @@ export const isAvailable = native !== null;
 type RelayEvents = {
   onFrame: (event: { raw: string; room: string }) => void;
   onState: (event: { state: string }) => void;
+  onAuth: (event: { ok: boolean; message: string; state?: AuthState }) => void;
 };
 
 const emitter = native ? new EventEmitter<RelayEvents>(native as never) : null;
@@ -81,6 +95,44 @@ export function isUpstreamRunning(): boolean {
 export function sendUpstream(room: string, text: string): boolean {
   if (!native) return false;
   return native.sendUpstream(room, text);
+}
+
+// --- SEKAI Pass ---------------------------------------------------------
+
+const EMPTY_AUTH: AuthState = {
+  authenticated: false,
+  displayName: '',
+  sub: '',
+  avatarUrl: null,
+  expiresAt: 0,
+};
+
+export function authState(): AuthState {
+  return native ? native.authState() : EMPTY_AUTH;
+}
+
+/**
+ * 开始登录：原生会起本地回环监听（localhost:53682）并返回授权地址，
+ * 拿系统浏览器打开即可。结果从 onAuth 事件回来。
+ * @returns 授权地址；空串表示回环端口绑不上
+ */
+export function beginLogin(): string {
+  return native ? native.beginLogin() : '';
+}
+
+export function cancelLogin(): void {
+  native?.cancelLogin();
+}
+
+export function logout(): void {
+  native?.logout();
+}
+
+export function onAuth(
+  listener: (event: { ok: boolean; message: string; state?: AuthState }) => void,
+): () => void {
+  const subscription = emitter?.addListener('onAuth', listener);
+  return () => subscription?.remove();
 }
 
 /** 原生服务持有的访客凭据；空串表示原生还没拿到。 */

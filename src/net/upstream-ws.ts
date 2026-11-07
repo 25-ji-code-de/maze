@@ -214,7 +214,13 @@ export class UpstreamClient {
 
     chatStore.set({ status: 'connecting', detail: '' });
     if (__DEV__) console.log('[direct] 交给原生服务', this.source, settings.rooms, settings.name.trim());
-    nativeRelay.startUpstream(this.source, settings.rooms, settings.name.trim());
+    try {
+      nativeRelay.startUpstream(this.source, settings.rooms, settings.name.trim());
+    } catch (error) {
+      // Android 12+ 不允许从后台起前台服务；等回到前台再连，别把它抛成未捕获异常
+      chatStore.set({ status: 'offline', detail: '回到前台后会重新连接' });
+      if (__DEV__) console.log('[direct] 原生服务没起来（可能在后台）', String(error));
+    }
   }
 
   /** 只建状态位，不建 socket（原生模式下 socket 在 Kotlin 那边）。 */

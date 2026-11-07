@@ -11,6 +11,7 @@
  * 两者的本地库都是同一张表，靠 messages.source 分区：换连法不会覆盖旧记录。
  */
 
+import { AppState } from 'react-native';
 import type { Settings } from '../config';
 import { relayClient } from './relay-ws';
 import { upstreamClient } from './upstream-ws';
@@ -57,3 +58,30 @@ class ClientRouter implements ChatClient {
 }
 
 export const chatClient = new ClientRouter();
+
+/**
+ * 需要重连，但**不一定现在**。
+ *
+ * Android 12+ 禁止从后台启动前台服务（startForegroundService 会抛
+ * ForegroundServiceStartNotAllowedException）。典型场景：SEKAI Pass 登录是在浏览器里完成的，
+ * 结果回来时 App 还在后台，这时候直接 connect 必被拒——所以先记下来，
+ * 等回到前台再连。
+ */
+let pendingReconnect: Settings | null = null;
+
+export function requestReconnect(settings: Settings): void {
+  if (AppState.currentState === 'active') {
+    pendingReconnect = null;
+    chatClient.connect(settings);
+    return;
+  }
+  pendingReconnect = settings;
+}
+
+/** App 回到前台时调用；没有待办就什么都不做。 */
+export function flushPendingReconnect(): void {
+  if (!pendingReconnect) return;
+  const settings = pendingReconnect;
+  pendingReconnect = null;
+  chatClient.connect(settings);
+}
