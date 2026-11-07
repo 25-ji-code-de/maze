@@ -79,3 +79,13 @@ test('空/畸形数据不炸', () => {
   assert.equal(buildIndex({}).categories.length, 0);
   assert.equal(buildIndex({ ick: null }).all.length, 0);
 });
+
+test('无下划线的 [stampNNNN] 走扁平路径（上游就是这么取的）', () => {
+  const index = buildIndex(RAW);
+  const hit = resolveBracket('stamp0664', index);
+  assert.equal(hit?.url, 'https://sticker.nightcord.de5.net/stickers/stamp0664.png');
+  // 大小写/下划线写法都归一
+  assert.equal(resolveBracket('STAMP_0064', index)?.url, 'https://sticker.nightcord.de5.net/stickers/stamp0064.png');
+  // 其它无下划线名字仍然要求命中索引
+  assert.equal(resolveBracket('随便什么', index), null);
+});

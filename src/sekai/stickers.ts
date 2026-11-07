@@ -162,6 +162,21 @@ export function resolveBracket(name: string, index: StickerIndex): Sticker | nul
   const raw = name.trim();
   if (!raw) return null;
 
+  // 先认扁平编号 `stampNNNN` / `stamp_NNNN`：这是**表情库**的写法（规范 §7.1 的 v1 对应项），
+  // 整体就是一个编号，不能按「分类_文件」拆开——拆了会去找 stickers/stamp/0064.png 这种不存在的路径。
+  const flat = /^(stamp)[_-]?(\d+)$/i.exec(raw);
+  if (flat) {
+    const stampName = `stamp${flat[2]}`.toLowerCase();
+    return {
+      label: stampName,
+      pinyin: '',
+      category: '',
+      code: raw,
+      url: `${STICKER_DIR}/${stampName}.png`,
+      searchKey: stampName,
+    };
+  }
+
   const underscore = raw.indexOf('_');
   if (underscore > 0) {
     const category = raw.slice(0, underscore);
