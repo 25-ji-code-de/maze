@@ -51,23 +51,22 @@ const RENDERER = {
 // --- 行内 ---------------------------------------------------------------
 
 /**
- * 剧透片段：没揭开之前**根本不渲染内容**，只铺一条等长色块。
+ * 剧透片段：没揭开之前**用原文本身当遮罩**——字色和底色一样，等于看不见，
+ * 但宽度就是原文的宽度。这样和网页端一致：竖排的短词不会被拉成一条长条。
  *
  * 试过两条更"聪明"的路，真机上都漏字：`color: transparent` 会被外层正文的
- * 颜色盖回来，`opacity: 0` 对嵌套 <Text> 根本不生效（RN 的嵌套文本是
- * attributed string 的 span，只认 color/weight/background 这类字符级样式）。
- * 所以这里退回最朴素的做法：按纯文本长度铺满不换行空格，内容压根不进树。
+ * 颜色盖回，`opacity: 0` 对嵌套 <Text> 不生效（嵌套文本是 attributed string
+ * 的 span，只认字符级样式）。同色字则是纯字符级写法，一定生效。
  */
 function Spoiler({ text, render }: { text: string; render: () => ReactNode }) {
   const [revealed, setRevealed] = useState(false);
-  const width = Math.min(40, Math.max(2, text.replace(/\s+/g, '').length));
   return (
     <Text
       style={revealed ? styles.spoilerRevealed : styles.spoilerHidden}
       onPress={() => setRevealed((previous) => !previous)}
       suppressHighlighting
     >
-      {revealed ? render() : '\u00A0'.repeat(width)}
+      {revealed ? render() : text}
     </Text>
   );
 }
@@ -395,6 +394,8 @@ const styles = StyleSheet.create({
   mention: { fontWeight: '600', borderRadius: 4, paddingHorizontal: 4 },
   spoilerHidden: {
     backgroundColor: RENDERER.spoilerVeil,
+    // 字色 = 底色：宽度保留、内容不可见。别改成 transparent，会被外层正文盖回来
+    color: RENDERER.spoilerVeil,
     borderRadius: 4,
     paddingHorizontal: 3,
   },
