@@ -132,6 +132,11 @@ test/*.test.ts             15 个单测（分词器含与网页端逐 token 差�
 - **[docs/TESTING.md](docs/TESTING.md)** - 验证命令与实机测试报告（某个时间点的快照，会过期）。
 - **[docs/DEV-NOTES.md](docs/DEV-NOTES.md)** - 开发笔记：本机构建环境、网络坑、与计划的偏差。不是用户文档，是写给维护者的杂记。
 
+## 贡献与安全
+
+欢迎贡献！提交前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+发现安全漏洞请走 [SECURITY.md](SECURITY.md) 里的私密渠道，不要公开披露。
+
 ## 许可
 
 AGPL-3.0-only。分词器移植自 AGPL 的 `sekai-renderer.js`，衍生作品必须同协议公开。
