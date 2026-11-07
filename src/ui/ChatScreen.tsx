@@ -24,6 +24,7 @@ import { StickerKeyboard } from '../sekai/components/StickerKeyboard';
 import { StickerSuggestions } from '../sekai/components/StickerSuggestions';
 import { SekaiBody } from '../sekai/render';
 import { forwardBadge, parsePersonaMessage } from '../sekai/personas';
+import { formatMessageTime } from './timestamp';
 import { applySugar } from '../sekai/sugar';
 import { type StickerIndex, isLoaded, loadStickerIndex, peekIndex } from '../sekai/stickers';
 import { setViewingRoom } from '../notify';
@@ -252,6 +253,7 @@ export function ChatScreen({
                   <Text style={styles.forwardTag}>{forwardBadge(item.sender || '未知')}</Text>
                 ) : null}
                 {mine ? <Text style={styles.mentionTag}>@你</Text> : null}
+                <Text style={styles.time}>{formatMessageTime(item.ts)}</Text>
               </View>
               <SekaiBody
                 body={body}
@@ -437,7 +439,14 @@ const styles = StyleSheet.create({
     paddingLeft: 4,
   },
   senderRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  forwardTag: { color: rgb(color.fgSubtle), fontSize: 11 },
+  forwardTag: { flexShrink: 1, color: rgb(color.fgSubtle), fontSize: 11 },
+  // 时间靠右，与上游「作者 · 转发 · 时间」的顺序一致
+  time: {
+    marginLeft: 'auto',
+    color: rgb(color.fgSubtle),
+    fontSize: 11,
+    fontVariant: ['tabular-nums'],
+  },
   mentionTag: { color: rgb(color.warning), fontSize: 11, fontWeight: '700' },
   sender: { color: rgb(color.fgMuted), fontSize: 12 },
   self: { color: rgb(color.accent) },
