@@ -117,8 +117,10 @@ export function ChatScreen({
     const start = Math.min(selection.start, selection.end);
     const end = Math.max(selection.start, selection.end);
     const next = draft.slice(0, start) + text + draft.slice(end);
-    const caret = Math.min(start + text.length - caretBack, MESSAGE_MAX_LENGTH);
-    setDraft(next.slice(0, MESSAGE_MAX_LENGTH));
+    // 值会被截到上限，光标也得跟着截——否则光标会落在正文之外
+    const value = next.slice(0, MESSAGE_MAX_LENGTH);
+    const caret = Math.max(0, Math.min(start + text.length - caretBack, value.length));
+    setDraft(value);
     setForcedCaret({ start: caret, end: caret });
     setPanel('none');
     setError('');
