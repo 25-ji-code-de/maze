@@ -362,7 +362,7 @@ export function ChatScreen({
           style={styles.input}
           value={draft}
           onChangeText={setDraft}
-          placeholder="说点什么…（||剧透|| 与 [stamp0001] 发送时会自动变成 SEKAI v2）"
+          placeholder="说点什么…"
           placeholderTextColor={rgb(color.fgSubtle)}
           // 上游硬限 256 字符：这里直接拦住，别等发出去被服务端拒收
           maxLength={MESSAGE_MAX_LENGTH}
@@ -500,7 +500,12 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
+    // 高度由「一行文字 + 上下内边距」自然决定（实测 minHeight 在这个 multiline
+    // 输入框上不生效，别写它，免得看起来像在控制高度其实没有）
     maxHeight: 120,
+    // 显式行高：占位文字和正文的字形度量一向不完全一致，
+    // 不写死的话空态和「刚打出第一个字」会差几个像素，看起来就是抖一下
+    lineHeight: 20,
     color: rgb(color.fg),
     backgroundColor: rgb(color.surfaceSunken),
     borderRadius: radius.md,
