@@ -432,7 +432,11 @@ export class UpstreamClient {
       // 同一条 socket 上换 token 之后，服务端回的是新的 session 帧而不是 ready。
       // 这时候要重发之前被 auth_required 打回的那条——先清掉「已交出」记录，
       // 否则它会被当成已投递而永远留在待发队列里。
-      if (link.ready) {
+      //
+      // 只在 JS 自己持有 socket 时做：原生模式下重连对 JS 是隐形的（这里看不到 close），
+      // link.ready 会一直是 true，清掉 handedOff 就会把早就送达的消息再发一遍，
+      // 而重发会拿到新的 timestamp，服务端去重挡不住。
+      if (!nativeMode && link.ready) {
         this.handedOff.clear();
         this.flushOutbox(link.room);
       }

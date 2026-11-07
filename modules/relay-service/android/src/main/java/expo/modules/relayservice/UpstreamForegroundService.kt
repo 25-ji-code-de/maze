@@ -409,6 +409,11 @@ class UpstreamForegroundService : Service() {
   }
 
   private fun openSocket(link: RoomLink, myGen: Int, token: String?, cookie: String?) {
+    // 新 socket = 新一轮会话：服务端会先重放历史再发 ready。
+    // everReady 必须在这里清掉，否则「换证」的判定会在新连接的第一个 session 帧上误触发，
+    // 把重放的历史当成实时消息弹一堆通知（真机上 2 条变 50 条）。
+    link.everReady = false
+    link.ready = false
     val url = "$origin/api/room/${Uri.encode(link.room)}/websocket"
     val builder = Request.Builder().url(url).header("origin", WEB_ORIGIN)
     if (cookie != null) builder.header("cookie", cookie)

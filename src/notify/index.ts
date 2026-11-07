@@ -73,8 +73,13 @@ export type NotifyInput = {
  */
 export async function notifyMessage({ room, seq, sender, body }: NotifyInput): Promise<void> {
   // 只有"App 在前台且正看着这个房间"才不打扰；停在房间列表时也要通知。
-  // 原生服务活着时通知由它发，这里跳过，避免一条消息弹两次。
-  if (nativeRelay.isRunning()) return;
+  //
+  // 原生服务活着时通知由它发，这里必须跳过，否则一条消息会弹两次。两个服务都要看：
+  //   - isRunning()          中继服务（relay 模式）
+  //   - isUpstreamRunning()  直连服务（direct 模式）
+  // 之前只看了前者，直连模式下这一行等于没写；更糟的是 JS 这边的「已就绪」标记
+  // 在原生重连后不会重置，于是重放的历史也被当成新消息弹一遍。
+  if (nativeRelay.isRunning() || nativeRelay.isUpstreamRunning()) return;
   if (appActive && viewingRoom === room) return;
   try {
     await Notifications.scheduleNotificationAsync({
