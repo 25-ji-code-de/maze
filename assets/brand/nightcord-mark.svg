@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+  <path fill="#ffffff" fill-rule="evenodd" d="
+    M41 24 A16 16 0 1 1 9 24 A16 16 0 0 1 41 24 Z
+    M41 24 A12 12 0 1 1 17 24 A12 12 0 0 1 41 24 Z
+    M27 24 A2 2 0 1 1 23 24 A2 2 0 0 1 27 24 Z
+    M35 24 A2 2 0 1 1 31 24 A2 2 0 0 1 35 24 Z"/>
+</svg>

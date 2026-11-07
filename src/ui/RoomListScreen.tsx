@@ -16,6 +16,7 @@ import {
 import { normalizeRoom, type Settings } from '../config';
 import { relayClient } from '../net/relay-ws';
 import { chatStore, type Status } from '../store';
+import { BrandLogotype } from './Brand';
 import { useSyncExternalStore } from 'react';
 
 const STATUS_TEXT: Record<Status, string> = {
@@ -67,7 +68,7 @@ export function RoomListScreen({
     <View style={styles.root}>
       <View style={[styles.header, __DEV__ && styles.headerDevOffset]}>
         <View>
-          <Text style={styles.title}>房间</Text>
+          <BrandLogotype width={96} color="#f2edff" />
           <Text style={styles.status}>{statusLine}</Text>
         </View>
         <Pressable onPress={onOpenSettings} hitSlop={12}>
@@ -131,7 +132,6 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#2c2540',
   },
-  title: { color: '#f2edff', fontSize: 16, fontWeight: '600' },
   status: { color: '#9c93b3', fontSize: 12, marginTop: 2 },
   action: { color: '#9d7fe8', fontSize: 14 },
   list: { paddingVertical: 8 },

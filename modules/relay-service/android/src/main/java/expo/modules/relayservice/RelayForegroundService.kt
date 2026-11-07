@@ -263,7 +263,7 @@ class RelayForegroundService : Service() {
     val notification = NotificationCompat.Builder(this, STATUS_CHANNEL)
       .setContentTitle("Nightcord")
       .setContentText("正在接收消息")
-      .setSmallIcon(android.R.drawable.stat_notify_chat)
+      .setSmallIcon(smallIcon())
       .setPriority(NotificationCompat.PRIORITY_LOW)
       .setOngoing(true)
       .setSilent(true)
@@ -314,7 +314,7 @@ class RelayForegroundService : Service() {
       .setContentTitle(sender.ifEmpty { "Nightcord" })
       .setContentText(preview(body))
       .setStyle(NotificationCompat.BigTextStyle().bigText(preview(body, 300)))
-      .setSmallIcon(android.R.drawable.stat_notify_chat)
+      .setSmallIcon(smallIcon())
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setAutoCancel(true)
       .setContentIntent(pending)
@@ -328,6 +328,15 @@ class RelayForegroundService : Service() {
       Log.w(TAG, "no permission to notify: ${e.message}")
     }
   }
+
+  /**
+   * 通知栏小图标：优先用 expo-notifications 从 assets 生成的品牌图标
+   * （Android 只取 alpha 通道染色，所以白色 mark 就是正确用法）。
+   * 拿不到就退回系统图标，绝不因为缺资源而崩掉整条通知。
+   */
+  private fun smallIcon(): Int =
+    resources.getIdentifier("notification_icon", "drawable", packageName)
+      .takeIf { it != 0 } ?: android.R.drawable.stat_notify_chat
 
   private fun parseIntMap(raw: String?): Map<String, Int> {
     if (raw.isNullOrEmpty()) return emptyMap()

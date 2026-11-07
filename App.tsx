@@ -7,11 +7,12 @@
 import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, BackHandler, Linking, StyleSheet, Text } from 'react-native';
+import { AppState, BackHandler, Linking, StyleSheet } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { type Settings, isConfigured, loadSettings, normalizeRoom, saveSettings } from './src/config';
 import { relayClient } from './src/net/relay-ws';
 import { ensureNotificationPermission, setAppActive } from './src/notify';
+import { BrandWordmark } from './src/ui/Brand';
 import { ChatScreen } from './src/ui/ChatScreen';
 import { RoomListScreen } from './src/ui/RoomListScreen';
 import { SettingsScreen } from './src/ui/SettingsScreen';
@@ -188,7 +189,7 @@ export default function App() {
       <SafeAreaProvider>
         <SafeAreaView style={styles.loading}>
           <StatusBar style="light" />
-          <Text style={styles.loadingText}>Nightcord</Text>
+          <BrandWordmark width={200} color="#9d7fe8" />
         </SafeAreaView>
       </SafeAreaProvider>
     );
@@ -230,5 +231,4 @@ export default function App() {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#1b1726' },
   loading: { flex: 1, backgroundColor: '#1b1726', alignItems: 'center', justifyContent: 'center' },
-  loadingText: { color: '#9d7fe8', fontSize: 18, fontWeight: '600' },
 });
