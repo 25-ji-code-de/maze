@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   Pressable,
   StyleSheet,
@@ -19,9 +20,11 @@ import { listMessages, type StoredMessage } from '../db';
 import { chatClient } from '../net/client';
 import { isMentioned } from '../sekai/mention.ts';
 import { colorHexChoices, formatToken, replyToken } from '../sekai/compose';
-import { StampPicker } from '../sekai/components/StampPicker';
+import { StickerKeyboard } from '../sekai/components/StickerKeyboard';
+import { StickerSuggestions } from '../sekai/components/StickerSuggestions';
 import { SekaiBody } from '../sekai/render';
 import { applySugar } from '../sekai/sugar';
+import { type StickerIndex, isLoaded, loadStickerIndex, peekIndex } from '../sekai/stickers';
 import { setViewingRoom } from '../notify';
 import { chatStore, type Status } from '../store';
 import { color, radius, rgb, space, text, weight } from './theme';
@@ -49,9 +52,11 @@ export function ChatScreen({
   const [selection, setSelection] = useState({ start: 0, end: 0 });
   /** 插入后要落到的光标位置；用完立刻放开控制权，别跟输入法抢 */
   const [forcedCaret, setForcedCaret] = useState<{ start: number; end: number } | null>(null);
-  const [panel, setPanel] = useState<'none' | 'menu' | 'color' | 'stamp'>('none');
+  const [panel, setPanel] = useState<'none' | 'menu' | 'color' | 'stickers'>('none');
   const [replyTo, setReplyTo] = useState<{ ts: number; sender: string; body: string } | null>(null);
   const [error, setError] = useState('');
+  /** 贴纸索引：渲染与补全都用它，启动时拉一次 */
+  const [stickers, setStickers] = useState<StickerIndex>(() => peekIndex());
   const listRef = useRef<FlatList<StoredMessage> | null>(null);
   const room = state.activeRoom || settings.room;
 
@@ -138,6 +143,30 @@ export function ChatScreen({
     }
     insert(prefix + inner + suffix);
   };
+
+  /** 光标前正在写的 `[…`（没有闭合括号）→ 补全候选。其它情况不打断输入。 */
+  const suggestQuery = useMemo(() => {
+    const caret = Math.min(selection.start, selection.end);
+    const head = draft.slice(0, caret);
+    const open = head.lastIndexOf('[');
+    if (open < 0) return null;
+    // 已经闭合或换行就不算在写贴纸
+    const tail = head.slice(open + 1);
+    if (tail.includes(']') || tail.includes('\n')) return null;
+    if (tail.length > 24) return null;
+    return tail;
+  }, [draft, selection]);
+
+  useEffect(() => {
+    if (isLoaded()) return;
+    let cancelled = false;
+    void loadStickerIndex().then((loaded) => {
+      if (!cancelled) setStickers(loaded);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const send = () => {
     const body = draft.trim();
@@ -269,7 +298,14 @@ export function ChatScreen({
               <Pressable style={styles.panelItem} onPress={() => setPanel('color')}>
                 <Text style={styles.panelItemText}>颜色</Text>
               </Pressable>
-              <Pressable style={styles.panelItem} onPress={() => setPanel('stamp')}>
+              <Pressable
+                style={styles.panelItem}
+                onPress={() => {
+                  // 贴纸键盘要占原来键盘的位置，先把系统键盘收起来
+                  Keyboard.dismiss();
+                  setPanel('stickers');
+                }}
+              >
                 <Text style={styles.panelItemText}>贴纸</Text>
               </Pressable>
               <Pressable style={styles.panelBack} onPress={() => setPanel('none')}>
@@ -301,20 +337,7 @@ export function ChatScreen({
             </>
           ) : null}
 
-          {panel === 'stamp' ? (
-            <>
-              {/* 直接看图选，别让人记编号 */}
-              <StampPicker
-                onPick={(id) => {
-                  insert(`[${id}]`);
-                  setPanel('none');
-                }}
-              />
-              <Pressable style={styles.panelBack} onPress={() => setPanel('menu')}>
-                <Text style={styles.panelItemText}>返回</Text>
-              </Pressable>
-            </>
-          ) : null}
+
         </View>
       ) : null}
 
@@ -347,6 +370,33 @@ export function ChatScreen({
           <Text style={styles.sendText}>发送</Text>
         </Pressable>
       </View>
+
+      {/* 输入 `[分类_关键字` 时的补全条：规则与网页端一致 */}
+      {suggestQuery !== null ? (
+        <StickerSuggestions
+          index={stickers}
+          query={suggestQuery}
+          onPick={(sticker) => {
+            const start = Math.min(selection.start, selection.end);
+            const head = draft.slice(0, start);
+            const from = head.lastIndexOf('[');
+            if (from < 0) return;
+            const next = draft.slice(0, from) + `[${sticker.code}]` + draft.slice(start);
+            setDraft(next.slice(0, MESSAGE_MAX_LENGTH));
+            const caret = Math.min(from + sticker.code.length + 2, next.length);
+            setForcedCaret({ start: caret, end: caret });
+          }}
+        />
+      ) : null}
+
+      {panel === 'stickers' ? (
+        <StickerKeyboard
+          onPick={(code) => {
+            insert(`[${code}]`);
+            setPanel('none');
+          }}
+        />
+      ) : null}
     </KeyboardAvoidingView>
   );
 }
