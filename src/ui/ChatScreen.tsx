@@ -19,6 +19,7 @@ import { listMessages, type StoredMessage } from '../db';
 import { chatClient } from '../net/client';
 import { isMentioned } from '../sekai/mention.ts';
 import { colorHexChoices, formatToken, replyToken } from '../sekai/compose';
+import { StampPicker } from '../sekai/components/StampPicker';
 import { SekaiBody } from '../sekai/render';
 import { applySugar } from '../sekai/sugar';
 import { setViewingRoom } from '../notify';
@@ -302,18 +303,13 @@ export function ChatScreen({
 
           {panel === 'stamp' ? (
             <>
-              {Array.from({ length: 8 }, (_, index) => index + 1).map((number) => {
-                const id = `stamp${String(number).padStart(4, '0')}`;
-                return (
-                  <Pressable
-                    key={id}
-                    style={styles.panelItem}
-                    onPress={() => insert(`[${id}]`)}
-                  >
-                    <Text style={styles.panelItemText}>{String(number).padStart(4, '0')}</Text>
-                  </Pressable>
-                );
-              })}
+              {/* 直接看图选，别让人记编号 */}
+              <StampPicker
+                onPick={(id) => {
+                  insert(`[${id}]`);
+                  setPanel('none');
+                }}
+              />
               <Pressable style={styles.panelBack} onPress={() => setPanel('menu')}>
                 <Text style={styles.panelItemText}>返回</Text>
               </Pressable>
