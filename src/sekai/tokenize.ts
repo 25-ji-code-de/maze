@@ -337,7 +337,7 @@ const PLACEHOLDERS: Record<string, string> = {
   stamp: '[贴纸]',
   embed: '[链接]',
   reply: '',
-  signal: '',
+  // signal 是保留字：渲染器按 §10.2 原样显示，摘要也跟着原样留，别悄悄吞掉
   // v1（同义名）
   img: '[图片]',
   file: '[文件]',

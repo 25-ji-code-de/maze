@@ -8,92 +8,236 @@
  *
  * 结构上的关键一点：RN 不能把 <View> 塞进 <Text>，所以一条消息要拆成
  * 「行内片段」和「块级元素」两类兄弟节点：
- *   行内：文字、mention、format/color/truecolor、行内剧透
+ *   行内：文字、mention、format/color/truecolor、行内剧透、markdown
  *   块级：图片、贴纸、文件、音频、链接卡、回复、代码块
  * 一路扫描 token，遇到块级就把手里攒的行内片段封成一个 <Text>。
  */
 
-import { useMemo } from 'react';
-import { type StyleProp, StyleSheet, Text, type TextStyle, View } from 'react-native';
+import { type ReactNode, useMemo, useState } from 'react';
+import { Linking, type StyleProp, StyleSheet, Text, type TextStyle, View } from 'react-native';
 import { color, font, rgb, space, text } from '../ui/theme';
-import { resolveResource } from './resolve';
 import { SekaiCode } from './components/SekaiCode';
 import { SekaiEmbed } from './components/SekaiEmbed';
 import { SekaiAudioCard, SekaiFiles } from './components/SekaiFiles';
 import { SekaiImage } from './components/SekaiImage';
 import { SekaiReply, type ReplyLookup } from './components/SekaiReply';
 import { SekaiStamp } from './components/SekaiStamp';
-import { groupTokens, isBlockType, singleStampIndex } from './group';
+import { textColor } from './color';
+import { groupTokens, singleStampIndex } from './group';
+import { type BlockNode, parseMarkdown } from './markdown';
+import { descBool, resolveResource } from './resolve';
 import { type SekaiToken, type Token, tokenize } from './tokenize';
 
-const INLINE_PATTERN = /(\*\*[^*]+\*\*|\*[^*]+\*|~~[^~]+~~|`[^`]+`)/g;
+/**
+ * 渲染器自己那几个颜色。上游把它们写在 css/renderer.css 里，没有进
+ * vendor/sekai-design 的语义契约（那是界面骨架的 token 表），所以照抄数值。
+ */
+const RENDERER = {
+  /** .sekai-mention */
+  mentionUserText: '#d4c8ff',
+  /** .sekai-mention-ai */
+  mentionAiText: '#ffb48a',
+  /** .sekai-mention-all */
+  mentionAllText: '#fecaca',
+  mentionAllFill: [239, 68, 68] as const,
+  /** .sekai-mention-role */
+  mentionRoleText: '#bae6fd',
+  /** .sekai-link-inline */
+  inlineLink: '#88b3f5',
+  /** .sekai-spoiler 的遮布 */
+  spoilerVeil: '#2a2635',
+};
 
-function renderInline(text_: string, prefix: string) {
-  return text_.split(INLINE_PATTERN).map((part, index) => {
-    const key = `${prefix}-${index}`;
-    if (!part) return null;
-    if (part.startsWith('**') && part.endsWith('**')) {
-      return (
-        <Text key={key} style={styles.bold}>
-          {part.slice(2, -2)}
-        </Text>
-      );
+// --- 行内 ---------------------------------------------------------------
+
+/** 剧透片段：遮着的时候字是透明的，点一下揭开。 */
+function Spoiler({ children }: { children: ReactNode }) {
+  const [revealed, setRevealed] = useState(false);
+  return (
+    <Text
+      style={revealed ? styles.spoilerRevealed : styles.spoilerHidden}
+      onPress={() => setRevealed((previous) => !previous)}
+      suppressHighlighting
+    >
+      {children}
+    </Text>
+  );
+}
+
+function openUrl(url: string): void {
+  if (!/^https?:\/\//i.test(url)) return;
+  void Linking.openURL(url).catch(() => undefined);
+}
+
+function renderNodes(nodes: BlockNode[], keyPrefix: string): ReactNode[] {
+  return nodes.map((node, index) => {
+    const key = `${keyPrefix}-${index}`;
+    switch (node.type) {
+      case 'text':
+        return <Text key={key}>{node.value}</Text>;
+      case 'break':
+        return <Text key={key}>{'\n'}</Text>;
+      case 'code':
+        return (
+          <Text key={key} style={styles.inlineCode}>
+            {node.value}
+          </Text>
+        );
+      case 'link':
+        return (
+          <Text key={key} style={styles.inlineLink} onPress={() => openUrl(node.value)}>
+            {node.value}
+          </Text>
+        );
+      case 'bold':
+        return (
+          <Text key={key} style={styles.bold}>
+            {renderNodes(node.children, key)}
+          </Text>
+        );
+      case 'italic':
+        return (
+          <Text key={key} style={styles.italic}>
+            {renderNodes(node.children, key)}
+          </Text>
+        );
+      case 'strike':
+        return (
+          <Text key={key} style={styles.strike}>
+            {renderNodes(node.children, key)}
+          </Text>
+        );
+      case 'spoiler':
+        return <Spoiler key={key}>{renderNodes(node.children, key)}</Spoiler>;
+      case 'quote':
+        // RN 里没法在 <Text> 中放块级引用，退一行式：竖线 + 斜体次要色
+        return (
+          <Text key={key} style={styles.quote}>
+            {'▏ '}
+            {renderNodes(node.children, key)}
+          </Text>
+        );
+      default:
+        return null;
     }
-    if (part.startsWith('~~') && part.endsWith('~~')) {
-      return (
-        <Text key={key} style={styles.strike}>
-          {part.slice(2, -2)}
-        </Text>
-      );
-    }
-    if (part.startsWith('`') && part.endsWith('`')) {
-      return (
-        <Text key={key} style={styles.code}>
-          {part.slice(1, -1)}
-        </Text>
-      );
-    }
-    if (part.startsWith('*') && part.endsWith('*')) {
-      return (
-        <Text key={key} style={styles.italic}>
-          {part.slice(1, -1)}
-        </Text>
-      );
-    }
-    return <Text key={key}>{part}</Text>;
   });
 }
 
-function renderInlineToken(token: Token, index: number) {
-  if (token.type === 'text') return renderInline(token.content, `text-${index}`);
-  const sekai = token as SekaiToken;
-
-  if (sekai.sekaiType === 'mention') {
-    const type = (sekai.desc.type || 'user').toLowerCase();
-    const display = sekai.desc.display || sekai.payload || type;
-    return (
-      <Text key={`tok-${index}`} style={styles.mention}>
-        {type === 'all' ? '@everyone' : `@${display}`}
-      </Text>
-    );
-  }
-  if (sekai.sekaiType === 'code') {
-    return (
-      <Text key={`tok-${index}`} style={styles.code}>
-        {sekai.payload}
-      </Text>
-    );
-  }
-  if (
-    sekai.sekaiType === 'format' ||
-    sekai.sekaiType === 'color' ||
-    sekai.sekaiType === 'truecolor'
-  ) {
-    return <Text key={`tok-${index}`}>{renderInline(sekai.payload, `fmt-${index}`)}</Text>;
-  }
-  // 未知类型 / X-* 按规范 §10.2 原样显示
-  return <Text key={`tok-${index}`}>{sekai.raw}</Text>;
+function inlineNodesOf(value: string, keyPrefix: string): ReactNode[] {
+  return renderNodes(parseMarkdown(value), keyPrefix);
 }
+
+/** `<color=…>` 的文字样式：补光后的颜色 + 一圈同色微光（上游 renderColor）。 */
+function colorStyle(raw: string, preserve: boolean): TextStyle {
+  const hex = textColor(raw, preserve);
+  return {
+    color: hex,
+    textShadowColor: `${hex}66`,
+    textShadowRadius: 5,
+    fontWeight: preserve ? '600' : '500',
+  };
+}
+
+function renderMention(sekai: SekaiToken, key: string) {
+  const type = (sekai.desc.type || 'user').toLowerCase();
+  const display = sekai.desc.display || sekai.payload || type;
+  if (type === 'all') {
+    return (
+      <Text
+        key={key}
+        style={[
+          styles.mention,
+          {
+            backgroundColor: rgb(RENDERER.mentionAllFill, 0.25),
+            color: RENDERER.mentionAllText,
+            fontWeight: '700',
+          },
+        ]}
+      >
+        @everyone
+      </Text>
+    );
+  }
+  if (type === 'ai') {
+    return (
+      <Text
+        key={key}
+        style={[styles.mention, { backgroundColor: rgb(color.signal, 0.22), color: RENDERER.mentionAiText }]}
+      >
+        {`@${display}`}
+      </Text>
+    );
+  }
+  if (type === 'role') {
+    return (
+      <Text
+        key={key}
+        style={[styles.mention, { backgroundColor: rgb(color.info, 0.22), color: RENDERER.mentionRoleText }]}
+      >
+        {`@${display}`}
+      </Text>
+    );
+  }
+  return (
+    <Text
+      key={key}
+      style={[styles.mention, { backgroundColor: rgb(color.accent, 0.28), color: RENDERER.mentionUserText }]}
+    >
+      {`@${display}`}
+    </Text>
+  );
+}
+
+/** `format` / `color` / `truecolor`：payload 是纯文本，上游也不在里面解析 markdown。 */
+function renderFormatted(sekai: SekaiToken, key: string) {
+  const content = sekai.payload;
+  if (sekai.sekaiType === 'color' || sekai.sekaiType === 'truecolor') {
+    // v1 的 [color:#rrggbb|正文]：颜色是 payload，正文在 metadata[0]
+    const body = sekai.metadata[0] ?? content;
+    const preserve = sekai.sekaiType === 'truecolor';
+    return (
+      <Text key={key} style={colorStyle(content, preserve)}>
+        {body}
+      </Text>
+    );
+  }
+
+  const spoiler = descBool(sekai.desc, 'spoiler');
+  const preserve = descBool(sekai.desc, 'preserve');
+  const inner = sekai.desc.color ? (
+    <Text style={colorStyle(sekai.desc.color, preserve)}>{content}</Text>
+  ) : (
+    <Text>{content}</Text>
+  );
+  return spoiler ? <Spoiler key={key}>{inner}</Spoiler> : <Text key={key}>{inner}</Text>;
+}
+
+function renderInlineToken(token: Token, index: number): ReactNode {
+  if (token.type === 'text') return inlineNodesOf(token.content, `text-${index}`);
+  const sekai = token as SekaiToken;
+  const key = `tok-${index}`;
+
+  switch (sekai.sekaiType) {
+    case 'mention':
+      return renderMention(sekai, key);
+    case 'format':
+    case 'color':
+    case 'truecolor':
+      return renderFormatted(sekai, key);
+    case 'code':
+      // v1 的 code 是块级（走 block），这里只剩理论上不该出现的行内形态
+      return (
+        <Text key={key} style={styles.inlineCode}>
+          {sekai.payload}
+        </Text>
+      );
+    default:
+      // 保留字 signal 与未知类型 / X-* 一律原样显示（规范 §10.2）
+      return <Text key={key}>{sekai.raw}</Text>;
+  }
+}
+
+// --- 块级 ---------------------------------------------------------------
 
 type BlockContext = {
   /** 回复卡反查被回复的那条消息 */
@@ -119,15 +263,15 @@ function renderBlock(token: SekaiToken, index: number, single: boolean, ctx: Blo
       return <SekaiStamp key={key} payload={token.payload} desc={token.desc} single={single} />;
     case 'files':
     case 'file':
-      return v1
-        ? (
-            <SekaiFiles
-              key={key}
-              payload={token.payload}
-              desc={{ name: meta[0] ?? 'file', size: meta[1] ?? '' }}
-            />
-          )
-        : <SekaiFiles key={key} payload={token.payload} desc={token.desc} />;
+      return v1 ? (
+        <SekaiFiles
+          key={key}
+          payload={token.payload}
+          desc={{ name: meta[0] ?? 'file', size: meta[1] ?? '' }}
+        />
+      ) : (
+        <SekaiFiles key={key} payload={token.payload} desc={token.desc} />
+      );
     case 'audio':
     case 'music':
       // v1 是 [music:url|标题|艺人|时长]
@@ -152,12 +296,7 @@ function renderBlock(token: SekaiToken, index: number, single: boolean, ctx: Blo
       );
     case 'reply':
       return (
-        <SekaiReply
-          key={key}
-          payload={token.payload}
-          lookup={ctx.lookup}
-          onJumpTo={ctx.onJumpTo}
-        />
+        <SekaiReply key={key} payload={token.payload} lookup={ctx.lookup} onJumpTo={ctx.onJumpTo} />
       );
     case 're':
       return (
@@ -223,7 +362,28 @@ const styles = StyleSheet.create({
   bold: { fontWeight: '700' },
   italic: { fontStyle: 'italic' },
   strike: { textDecorationLine: 'line-through' },
-  code: { fontFamily: font.mono },
-  mention: { color: rgb(color.accent), fontWeight: '600' },
+  inlineCode: {
+    fontFamily: font.mono,
+    backgroundColor: rgb(color.surfaceSunken, 0.9),
+    borderRadius: 4,
+  },
+  inlineLink: {
+    color: RENDERER.inlineLink,
+    textDecorationLine: 'underline',
+    textDecorationColor: rgb(color.info, 0.35),
+  },
+  quote: { color: rgb(color.fgMuted), fontStyle: 'italic' },
+  mention: { fontWeight: '600', borderRadius: 4, paddingHorizontal: 4 },
+  spoilerHidden: {
+    backgroundColor: RENDERER.spoilerVeil,
+    color: 'transparent',
+    borderRadius: 4,
+    paddingHorizontal: 3,
+  },
+  spoilerRevealed: {
+    backgroundColor: rgb(color.accent, 0.15),
+    borderRadius: 4,
+    paddingHorizontal: 3,
+  },
   placeholder: { color: rgb(color.fgMuted), fontSize: text.lg, marginVertical: space.xxs },
 });
