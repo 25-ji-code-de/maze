@@ -101,6 +101,26 @@ export function ReplyIcon({ size = 12, color }: IconProps) {
   );
 }
 
+/**
+ * 规范 §4.4 的表：图标 SHOULD 按 MIME 挑，而不是扩展名。
+ * 拿不到 MIME（空串 / octet-stream）时再退回扩展名，这样老消息也不会丢图标。
+ */
+export function iconForMime(
+  mime: string,
+  ext: string,
+): (props: IconProps) => React.ReactElement {
+  const type = mime.toLowerCase().split(';')[0].trim();
+  if (type.startsWith('audio/')) return AudioIcon;
+  if (type.startsWith('image/')) return ImageIcon;
+  if (type === 'application/pdf') return FileIcon;
+  if (type === 'application/zip' || /^application\/x-.*compressed$/.test(type)) return ArchiveIcon;
+  if (type.startsWith('text/') || type === 'application/json' || type === 'application/javascript') {
+    return CodeIcon;
+  }
+  if (!type || type === 'application/octet-stream') return iconForExtension(ext);
+  return FileIcon;
+}
+
 /** 按扩展名挑图标，与上游 getFileIcon 的分类逐条一致。 */
 export function iconForExtension(ext: string): (props: IconProps) => React.ReactElement {
   const lower = ext.toLowerCase();

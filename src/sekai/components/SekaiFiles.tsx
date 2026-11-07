@@ -14,7 +14,8 @@ import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { color, radius, rgb, space, text } from '../../ui/theme';
 import { fileSizeLabel, formatTime } from '../format';
 import { resolveResource } from '../resolve';
-import { AudioIcon, DownloadIcon, iconForExtension } from './icons';
+import { SekaiImage } from './SekaiImage';
+import { AudioIcon, DownloadIcon, iconForMime } from './icons';
 
 function open(url: string): void {
   if (!url) return;
@@ -30,6 +31,13 @@ export function SekaiFiles({ payload, desc }: { payload: string; desc: FileDesc 
   const name = desc.name || 'file';
   const size = fileSizeLabel(desc.size);
 
+  // 规范 §4.4 的分流表：image/* 直接出预览（它建议「考虑改用 Image 类型」，
+  // 但既然客户端按 MIME 就能判断，给个预览比给个文件卡有用）；
+  // video/* 规范写的是「播放器（将来）」，这里不做播放器，只标注成视频。
+  if (mime.startsWith('image/')) {
+    return <SekaiImage payload={url} desc={{ alt: name }} />;
+  }
+
   if (mime.startsWith('audio/')) {
     return (
       <SekaiAudioCard
@@ -44,8 +52,9 @@ export function SekaiFiles({ payload, desc }: { payload: string; desc: FileDesc 
   }
 
   const ext = name.split('.').pop() ?? '';
-  const Icon = iconForExtension(ext);
-  const meta = size || (ext ? ext.toUpperCase() : '文件');
+  const Icon = iconForMime(mime, ext);
+  const kind = mime.startsWith('video/') ? '视频' : ext ? ext.toUpperCase() : '文件';
+  const meta = [kind, size].filter(Boolean).join(' · ');
 
   return (
     <Pressable style={styles.fileCard} onPress={() => open(url)}>

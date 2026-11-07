@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LUMINANCE_FLOOR, ensureLuminance, relativeLuminance, textColor } from '../src/sekai/color.ts';
+import { LUMINANCE_FLOOR, ensureLuminance, relativeLuminance, splitHex, textColor } from '../src/sekai/color.ts';
 
 test('WCAG 相对亮度按 0.2126/0.7152/0.0722 加权', () => {
   assert.equal(relativeLuminance('#000000'), 0);
@@ -47,4 +47,20 @@ test('非法 hex 回退白色', () => {
   assert.equal(textColor('#12345'), '#ffffff');
   assert.equal(textColor('#gggggg'), '#ffffff');
   assert.equal(textColor(''), '#ffffff');
+});
+
+test('8 位 hex：alpha 原样保留，只对 RGB 补光（规范 §4.1）', () => {
+  // 深色 + 半透明：RGB 被提亮，alpha 不动
+  assert.equal(textColor('#33000080'), '#ad999980');
+  // 本来就够亮：原样返回，只做小写归一
+  assert.equal(textColor('#AABBCC99'), '#aabbcc99');
+  // preserve 也不动 alpha
+  assert.equal(textColor('#33000080', true), '#33000080');
+});
+
+test('拆分函数认得三种写法', () => {
+  assert.deepEqual(splitHex('#ABC'), { rgb: '#aabbcc', alpha: '' });
+  assert.deepEqual(splitHex('#aabbcc'), { rgb: '#aabbcc', alpha: '' });
+  assert.deepEqual(splitHex('#aabbcc80'), { rgb: '#aabbcc', alpha: '80' });
+  assert.equal(splitHex('#12345'), null);
 });
