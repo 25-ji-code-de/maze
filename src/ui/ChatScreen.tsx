@@ -216,17 +216,22 @@ export function ChatScreen({
             <Text style={styles.back}>‹ 房间</Text>
           </Pressable>
           <Text style={styles.room}># {room}</Text>
-          <Pressable
-            onPress={() => {
-              // 先向原生层要一次：后台漏掉的 presence 帧只能在这里补齐
-              chatClient.refreshMembers(room);
-              setMembersOpen(true);
-            }}
-            hitSlop={8}
-          >
-            <Text style={styles.memberCount}>{state.members.length} 人在线</Text>
-          </Pressable>
-          <Text style={styles.status}>{statusLine}</Text>
+          {/* 一行只放一件事：连上了就显示有几个人（可点开名单），没连上就说明为什么没连上。
+              两行并排会挤在一起，也没必要——「在线」和「3 人在线」本来就是同一件事的两种说法。 */}
+          {state.status === 'online' ? (
+            <Pressable
+              onPress={() => {
+                // 先向原生层要一次：后台漏掉的 presence 帧只能在这里补齐
+                chatClient.refreshMembers(room);
+                setMembersOpen(true);
+              }}
+              hitSlop={8}
+            >
+              <Text style={styles.memberCount}>{state.members.length} 人在线</Text>
+            </Pressable>
+          ) : (
+            <Text style={styles.status}>{statusLine}</Text>
+          )}
         </View>
         <Pressable onPress={onOpenSettings} hitSlop={12}>
           <Text style={styles.action}>设置</Text>
