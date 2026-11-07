@@ -23,6 +23,7 @@ import { colorHexChoices, formatToken, replyToken } from '../sekai/compose';
 import { StickerKeyboard } from '../sekai/components/StickerKeyboard';
 import { StickerSuggestions } from '../sekai/components/StickerSuggestions';
 import { SekaiBody } from '../sekai/render';
+import { forwardBadge, parsePersonaMessage } from '../sekai/personas';
 import { applySugar } from '../sekai/sugar';
 import { type StickerIndex, isLoaded, loadStickerIndex, peekIndex } from '../sekai/stickers';
 import { setViewingRoom } from '../notify';
@@ -227,6 +228,11 @@ export function ChatScreen({
         contentContainerStyle={styles.list}
         renderItem={({ item }) => {
           const mine = isMentioned(item.body, state.identity);
+          // AI 代发：正文带 `[人设名]` 时，作者显示人设、后面挂「由 X 转发」，
+          // 与上游 nightcord-mgr.js 的归一方式一致（见 docs/QUIRKS.md Q1）
+          const persona = parsePersonaMessage(item.body);
+          const author = persona ? persona.persona : item.sender || '未知';
+          const body = persona ? persona.text : item.body;
           return (
             <Pressable
               // 长按一条消息就当作「回复这条」：比在每行塞一个按钮干净
@@ -241,11 +247,14 @@ export function ChatScreen({
               ]}
             >
               <View style={styles.senderRow}>
-                <Text style={[styles.sender, item.self && styles.self]}>{item.sender || '未知'}</Text>
+                <Text style={[styles.sender, item.self && styles.self]}>{author}</Text>
+                {persona ? (
+                  <Text style={styles.forwardTag}>{forwardBadge(item.sender || '未知')}</Text>
+                ) : null}
                 {mine ? <Text style={styles.mentionTag}>@你</Text> : null}
               </View>
               <SekaiBody
-                body={item.body}
+                body={body}
                 style={styles.body}
                 onJumpTo={jumpTo}
                 lookup={(ts) => byTs.get(ts)}
@@ -428,6 +437,7 @@ const styles = StyleSheet.create({
     paddingLeft: 4,
   },
   senderRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  forwardTag: { color: rgb(color.fgSubtle), fontSize: 11 },
   mentionTag: { color: rgb(color.warning), fontSize: 11, fontWeight: '700' },
   sender: { color: rgb(color.fgMuted), fontSize: 12 },
   self: { color: rgb(color.accent) },
