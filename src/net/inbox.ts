@@ -15,6 +15,7 @@ import { chatStore } from '../store';
 
 /**
  * @param identity 自己的昵称，用来判 @我（两条协议都从连接帧里拿）
+ * @param identityId 自己的 user.id（直连 session 帧才有；中继传空串），判 v2 Mention 用
  * @param options.notify 是否允许发通知。上游连上就重放历史，那批不能弹通知，
  *        否则第一次进房间会一次弹一百条。
  */
@@ -23,12 +24,13 @@ export async function deliver(
   message: StoredMessage,
   identity: string,
   options: { notify?: boolean } = {},
+  identityId = '',
 ): Promise<void> {
   await setLastSeq(message.source, message.room, message.seq);
 
   const isOpenRoom = message.room === settings.room;
   const isBeingRead = getViewingRoom() === message.room;
-  const mentioned = !message.self && isMentioned(message.body, identity);
+  const mentioned = !message.self && isMentioned(message.body, identity, identityId);
 
   if (isOpenRoom) chatStore.mergeMessages([message]);
 

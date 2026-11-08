@@ -19,14 +19,16 @@ import { MESSAGE_MAX_LENGTH, type Settings } from '../config';
 import { listMessages, type StoredMessage } from '../db';
 import { chatClient } from '../net/client';
 import { isMentioned } from '../sekai/mention.ts';
-import { colorHexChoices, formatToken, replyToken } from '../sekai/compose';
+import { colorHexChoices, formatToken, mentionToken, replyToken } from '../sekai/compose';
 import { StickerKeyboard } from '../sekai/components/StickerKeyboard';
 import { MembersSheet } from './MembersSheet';
+import { MentionSuggestions, type MentionCandidate } from '../sekai/components/MentionSuggestions';
 import { StickerSuggestions } from '../sekai/components/StickerSuggestions';
 import { SekaiBody } from '../sekai/render';
 import { forwardBadge, parsePersonaMessage } from '../sekai/personas';
 import { formatMessageTime } from './timestamp';
 import { applySugar } from '../sekai/sugar';
+import { AI_PERSONAS } from '../sekai/personas';
 import { type StickerIndex, isLoaded, loadStickerIndex, peekIndex } from '../sekai/stickers';
 import { setViewingRoom } from '../notify';
 import { chatStore, type Status } from '../store';
@@ -43,11 +45,9 @@ const STATUS_TEXT: Record<Status, string> = {
 export function ChatScreen({
   settings,
   onBack,
-  onOpenSettings,
 }: {
   settings: Settings;
   onBack: () => void;
-  onOpenSettings: () => void;
 }) {
   const state = useSyncExternalStore(chatStore.subscribe, chatStore.getState);
   const [draft, setDraft] = useState('');
@@ -161,6 +161,56 @@ export function ChatScreen({
     return tail;
   }, [draft, selection]);
 
+  /**
+   * 光标前正在写的 `@…` → @ 补全候选。触发规则照上游 ui-autocomplete.js：
+   * 查询里不能有空白和 <>:，@ 前面必须是行首或空白/标点（邮箱形态不算）。
+   */
+  const mentionQuery = useMemo(() => {
+    const caret = Math.min(selection.start, selection.end);
+    const head = draft.slice(0, caret);
+    const at = head.lastIndexOf('@');
+    if (at < 0) return null;
+    const query = head.slice(at + 1);
+    if (/[\s<>:]/.test(query)) return null;
+    if (query.length > 24) return null;
+    if (at > 0 && !/[\s([{，。！？、]/.test(head[at - 1])) return null;
+    return { query, from: at };
+  }, [draft, selection]);
+
+  /** @ 补全候选：所有人 → AI 人设 → 在线名单（名单来自 presence 帧，天然已去重）。 */
+  const mentionCandidates = useMemo<MentionCandidate[]>(
+    () => [
+      { type: 'all', id: '', name: 'everyone', detail: '所有人' },
+      ...AI_PERSONAS.map((persona) => ({ type: 'ai' as const, id: persona, name: persona, detail: 'AI' })),
+      ...state.members.map((member) => ({
+        type: 'user' as const,
+        id: member.id,
+        name: member.name,
+        detail: member.authenticated ? '在线 · 账号' : '在线 · 访客',
+      })),
+    ],
+    [state.members],
+  );
+
+  /** 选中补全项：把 `@…` 整段换成 SEKAI v2 Mention token（其他端只认 token 形态的 at）。 */
+  const insertMention = (candidate: MentionCandidate) => {
+    if (!mentionQuery) return;
+    const caret = Math.min(selection.start, selection.end);
+    const token =
+      candidate.type === 'all'
+        ? mentionToken('all', '', undefined)
+        : mentionToken(candidate.type, candidate.id, candidate.name);
+    const next = draft.slice(0, mentionQuery.from) + token + ' ' + draft.slice(caret);
+    if (next.length > MESSAGE_MAX_LENGTH) {
+      setError(`插入后 ${next.length} 字符，超过上限 ${MESSAGE_MAX_LENGTH}`);
+      return;
+    }
+    setError('');
+    setDraft(next);
+    const caretPos = mentionQuery.from + token.length + 1;
+    setForcedCaret({ start: caretPos, end: caretPos });
+  };
+
   useEffect(() => {
     if (isLoaded()) return;
     let cancelled = false;
@@ -210,7 +260,7 @@ export function ChatScreen({
       // KeyboardAvoidingView 按键盘与自身底边算重叠高度，所以两个平台都交给它。
       behavior="padding"
     >
-      <View style={[styles.header, __DEV__ && styles.headerDevOffset]}>
+      <View style={styles.header}>
         <View style={styles.headerLeft}>
           <Pressable onPress={onBack} hitSlop={12}>
             <Text style={styles.back}>‹ 房间</Text>
@@ -233,9 +283,6 @@ export function ChatScreen({
             <Text style={styles.status}>{statusLine}</Text>
           )}
         </View>
-        <Pressable onPress={onOpenSettings} hitSlop={12}>
-          <Text style={styles.action}>设置</Text>
-        </Pressable>
       </View>
 
       <FlatList
@@ -245,7 +292,8 @@ export function ChatScreen({
         keyExtractor={(item) => `${item.source}|${item.room}|${item.seq}`}
         contentContainerStyle={styles.list}
         renderItem={({ item }) => {
-          const mine = isMentioned(item.body, state.identity);
+          // 自己发的（包括自己 @everyone）不标 @你——那是叫别人的
+          const mine = !item.self && isMentioned(item.body, state.identity, state.identityId);
           // AI 代发：正文带 `[人设名]` 时，作者显示人设、后面挂「由 X 转发」，
           // 与上游 nightcord-mgr.js 的归一方式一致（见 docs/QUIRKS.md Q1）
           const persona = parsePersonaMessage(item.body);
@@ -399,6 +447,15 @@ export function ChatScreen({
         </Pressable>
       </View>
 
+      {/* 输入 `@关键字` 时的 @ 补全条：选中后插入 SEKAI v2 Mention token */}
+      {mentionQuery !== null ? (
+        <MentionSuggestions
+          candidates={mentionCandidates}
+          query={mentionQuery.query}
+          onPick={insertMention}
+        />
+      ) : null}
+
       {/* 输入 `[分类_关键字` 时的补全条：规则与网页端一致 */}
       {suggestQuery !== null ? (
         <StickerSuggestions
@@ -437,7 +494,6 @@ export function ChatScreen({
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: rgb(color.canvas) },
-  headerDevOffset: { paddingRight: 64 },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -451,7 +507,6 @@ const styles = StyleSheet.create({
   back: { color: rgb(color.accent), fontSize: 13, marginBottom: 4 },
   room: { color: rgb(color.fg), fontSize: text.lg, fontWeight: weight.semibold },
   status: { color: rgb(color.fgMuted), fontSize: 12, marginTop: 2 },
-  action: { color: rgb(color.accent), fontSize: 14 },
   list: { paddingHorizontal: 16, paddingVertical: 12, gap: 10 },
   row: { gap: 2, paddingVertical: 2, paddingHorizontal: 6, marginHorizontal: -6, borderRadius: radius.sm },
   rowFlash: { backgroundColor: rgb(color.accentDeep, 0.32) },

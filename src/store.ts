@@ -27,6 +27,8 @@ export type ChatState = {
   mentions: Record<string, number>;
   /** 中继身份（= 上游昵称），判断 @ 用 */
   identity: string;
+  /** 自己的 user.id（直连 session 帧才有；中继模式为空串），判 v2 Mention 用 */
+  identityId: string;
   /** 当前房间的在线成员（服务端按 joined/quit/profile 逐个推，我们自己维护） */
   members: Member[];
 };
@@ -42,6 +44,7 @@ const initialState: ChatState = {
   unread: {},
   mentions: {},
   identity: '',
+  identityId: '',
   members: [],
 };
 

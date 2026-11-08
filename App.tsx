@@ -237,7 +237,6 @@ export default function App() {
           <ChatScreen
             settings={settings}
             onBack={() => setScreen('list')}
-            onOpenSettings={() => setScreen('settings')}
           />
         ) : (
           <RoomListScreen

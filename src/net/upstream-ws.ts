@@ -43,6 +43,11 @@ const RECONNECT_MAX_MS = 30_000;
 /** 上游不给我们发任何应用层心跳，静默这么久就当连接已死。 */
 const SILENCE_LIMIT_MS = 75_000;
 const WATCHDOG_MS = 25_000;
+/**
+ * 待发消息交出后这么久还没被自己的回显撤掉，就当作发丢了（写进了将死的 socket），
+ * 下次 flush 重发。上游没有 ack，这是唯一的丢帧补偿。
+ */
+const HANDOFF_TIMEOUT_MS = 75_000;
 
 type Profile = {
   id: string;
@@ -86,8 +91,12 @@ export class UpstreamClient {
   private links = new Map<string, Link>();
   private profile: Profile | null = null;
   private stopped = true;
-  /** 本次进程里已经交给 socket 的待发消息，避免重连时重复投递 */
-  private handedOff = new Set<string>();
+  /**
+   * 本次进程里已经交给 socket 的待发消息（cmsgId → 交出时间），避免重连时重复投递。
+   * 交出太久（HANDOFF_TIMEOUT_MS）还没被回显撤掉的视为发丢，允许重发——
+   * 否则写进僵尸 socket 的消息会让「等待确认」横幅永久卡住（真机实锤过）。
+   */
+  private handedOff = new Map<string, number>();
   /** 每个房间的在线成员。服务端不发完整名单，只推增量，所以只能自己攒。 */
   private rosters = new Map<string, Member[]>();
   /** 有原生前台服务时，连接/心跳/重连/通知都在原生层，JS 只消费帧。 */
@@ -181,7 +190,7 @@ export class UpstreamClient {
     await addOutbox({ cmsgId, room, body: trimmed, createdAt: Date.now() });
     await this.refreshPending(room);
     if (this.useNative) {
-      if (nativeRelay.sendUpstream(room, trimmed)) this.handedOff.add(cmsgId);
+      if (nativeRelay.sendUpstream(room, trimmed)) this.handedOff.set(cmsgId, Date.now());
       return;
     }
     this.flushOutbox(room);
@@ -548,33 +557,35 @@ export class UpstreamClient {
 
     const stored: StoredMessage = { source: this.source, room: link.room, seq, ts, sender, body, self };
     // ready 之前到的都是服务端重放的历史（最多 100 条），按 backlog 处理：不弹通知
-    await deliver(settings, stored, this.profile?.displayName ?? '', { notify: link.ready });
+    await deliver(settings, stored, this.profile?.displayName ?? '', { notify: link.ready }, this.profile?.id ?? '');
     if (self) await this.settleOutbox(link.room, body);
   }
 
   private setProfile(user: Profile): void {
     const changed = this.profile?.id !== user.id || this.profile?.displayName !== user.displayName;
     this.profile = { ...this.profile, ...user };
-    if (changed) chatStore.set({ identity: user.displayName });
+    if (changed) chatStore.set({ identity: user.displayName, identityId: user.id });
   }
 
   // --- 待发队列 -----------------------------------------------------------
 
   /**
    * 把待发消息交给 socket。没有 ack 可等，所以「已交出」只记在内存里：
-   * 进程活着时重连不会重复投递；进程被杀之后重开属于至少一次投递。
+   * 进程活着时重连不会重复投递；交出超过 HANDOFF_TIMEOUT_MS 还没被回显撤掉的
+   * 视为发丢，下次 flush 会重发（进程被杀之后重开属于至少一次投递）。
    */
   private flushOutbox(room: string): void {
     const link = this.links.get(room);
     if (!link?.ready) return;
     void (async () => {
       for (const item of await listOutbox(room)) {
-        if (this.handedOff.has(item.cmsgId)) continue;
+        const handedAt = this.handedOff.get(item.cmsgId);
+        if (handedAt && Date.now() - handedAt < HANDOFF_TIMEOUT_MS) continue;
         const sent = this.useNative
           ? nativeRelay.sendUpstream(room, item.body)
           : link.ws !== null && this.sendOverSocket(link, item.body);
         if (!sent) return;
-        this.handedOff.add(item.cmsgId);
+        this.handedOff.set(item.cmsgId, Date.now());
       }
     })();
   }
@@ -650,7 +661,7 @@ export class UpstreamClient {
     if (!identity) return;
     const since = await getReadSeq(this.source, room);
     const unread = await messagesSince(this.source, room, since, 200);
-    const count = unread.filter((message) => !message.self && isMentioned(message.body, identity)).length;
+    const count = unread.filter((message) => !message.self && isMentioned(message.body, identity, this.profile?.id ?? '')).length;
     chatStore.setMentions(room, count);
   }
 }

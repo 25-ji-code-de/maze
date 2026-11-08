@@ -282,7 +282,8 @@ export class RelayClient {
     switch (frame.op) {
       case 'hello': {
         this.identity = typeof frame.identity === 'string' ? frame.identity : this.identity;
-        chatStore.set({ status: 'online', identity: this.identity, detail: '' });
+        // 中继协议没有自己的 user.id，identityId 保持空串：v2 Mention 只能靠昵称兜底
+        chatStore.set({ status: 'online', identity: this.identity, identityId: '', detail: '' });
         // 身份是 hello 才拿到的，之前的未读/@ 统计跑不了，这里补一次
         void this.refreshAllMentions();
         if (this.useNative) return; // 原生服务已经发过 sub，重复订阅会拿到重复历史

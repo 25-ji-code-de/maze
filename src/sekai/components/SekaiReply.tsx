@@ -32,7 +32,9 @@ export function SekaiReply({
   if (!label && valid && lookup) {
     const target = lookup(ts);
     if (target) {
-      const body = target.body.replace(/\s+/g, ' ').trim();
+      // 被回复的消息自己可能也带 Reply token（回复套回复）：预览里剥掉，只留可见文字
+      const visible = target.body.replace(/^(?:<\$SEKAI:(?:Reply|Re)[^>]*>[ \t]*)+/, '');
+      const body = visible.replace(/\s+/g, ' ').trim();
       label = target.sender ? `${target.sender}: ${body}` : body;
     }
   }
