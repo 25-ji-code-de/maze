@@ -334,8 +334,9 @@ export class UpstreamClient {
       link.attempt = 0;
       const name = this.settings?.name.trim() ?? '';
       try {
-        // 访客首帧带昵称；拿到 SEKAI Pass 之后这里换成 { accessToken }
-        ws.send(JSON.stringify(name ? { name } : {}));
+        // 访客首帧带昵称；拿到 SEKAI Pass 之后这里换成 { accessToken }。
+        // isMobile：上游 fa9295fe 起的设备自报——RN 的 User-Agent 探不出移动端，必须主动带
+        ws.send(JSON.stringify(name ? { name, isMobile: true } : { isMobile: true }));
       } catch {
         /* close 回调会接手 */
       }

@@ -14,7 +14,10 @@
 
 - 先 `POST /api/guest/session` 拿 `__Host-nightcord_guest`；
 - 握手头带 `origin` + 这条 cookie（缺 cookie 时握手会成功但**永远零帧**，最难排查）；
-- 首帧 `{name}`；服务端先重放历史、再发 `{ready}`；
+- 首帧 `{name}`（或认证态 `{accessToken}`），**带 `isMobile: true`**——OkHttp/RN
+  的 User-Agent 是通用串，服务端探不出设备形态（上游 `fa9295fe` 起的要求）；
+- 服务端先重放历史、再发 `{ready}`；profile 从此带 `isMobile` 设备提示（presence
+  按身份聚合：任一连接是移动端即为 true；历史消息回填 false）；
 - 消息帧带完整 `user` profile，所以 self 判定用 `user.id`；
 - 没有 ack、没有 seq：重连重放会把自己的消息带回来，不需要「未确认」状态。
 

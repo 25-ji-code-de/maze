@@ -476,11 +476,13 @@ class UpstreamForegroundService : Service() {
         }
         link.attempt = 0
         link.connecting = false
-        // 认证态首帧带 token；访客态才发名字
+        // 认证态首帧带 token；访客态才发名字。
+        // isMobile：OkHttp 的 User-Agent 是通用串，服务端探不出设备形态，
+        // 按上游 fa9295fe 的要求自报（连接元数据，与账号身份无关）
         val hello = if (token != null) {
-          JSONObject().put("accessToken", token)
+          JSONObject().put("accessToken", token).put("isMobile", true)
         } else {
-          JSONObject().put("name", name)
+          JSONObject().put("name", name).put("isMobile", true)
         }
         webSocket.send(hello.toString())
       }
