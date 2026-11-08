@@ -55,6 +55,13 @@ class UpstreamForegroundService : Service() {
     private const val MAX_BODY = 256
     /** 兜底扫描间隔 */
     private const val SWEEP_MS = 30_000L
+    /**
+     * 静默看门狗：这么久没收到任何帧就当作连接已死，主动拆掉重连。
+     * Wi-Fi 连着但 WAN 断时 OkHttp 的 ping 不会报错（写进内核缓冲就算成功），
+     * 协议层探测不到这种僵尸连接，只能靠应用层静默兜底。与 JS 侧 SILENCE_LIMIT_MS 同值。
+     */
+    private const val WATCHDOG_MS = 25_000L
+    private const val SILENCE_LIMIT_MS = 75_000L
 
     @Volatile var appActive: Boolean = false
     @Volatile var viewingRoom: String? = null
@@ -183,12 +190,50 @@ class UpstreamForegroundService : Service() {
     }
   }
 
+  /**
+   * 静默看门狗：socket 还在但太久没收到帧（WAN 断、路由黑洞），协议层 ping 探测不到，
+   * 必须应用层主动拆。拆走 onClosed 的正常路径（清 socket、scheduleReconnect），
+   * 不动 gen——回调要凭原 gen 认出这是自己那条连接。
+   */
+  private val silenceWatchdog = object : Runnable {
+    override fun run() {
+      if (stopped) return
+      val now = System.currentTimeMillis()
+      for (link in links.values) {
+        val socket = link.socket ?: continue
+        if (link.connecting) continue
+        if (now - link.lastFrameAt > SILENCE_LIMIT_MS) {
+          Log.w(TAG, "[${link.room}] 静默 ${now - link.lastFrameAt}ms，看门狗拆连接")
+          socket.close(1000, "silence watchdog")
+        }
+      }
+      handler.postDelayed(this, WATCHDOG_MS)
+    }
+  }
+
+  private fun armWatchdog() {
+    handler.removeCallbacks(silenceWatchdog)
+    handler.postDelayed(silenceWatchdog, WATCHDOG_MS)
+  }
+
   /** 换网络（WiFi ↔ 流量）时立刻催一次，别等 30 秒。 */
   private val networkCallback = object : ConnectivityManager.NetworkCallback() {
     override fun onAvailable(network: android.net.Network) {
       if (stopped) return
       Log.i(TAG, "network available, 催一次重连")
       handler.post(sweep)
+      // 网络刚恢复：还挂在旧网络上的僵尸连接（静默超时）立刻拆，别等看门狗的下一个 tick
+      handler.post {
+        if (stopped) return@post
+        val now = System.currentTimeMillis()
+        for (link in links.values) {
+          val socket = link.socket ?: continue
+          if (now - link.lastFrameAt > SILENCE_LIMIT_MS) {
+            Log.w(TAG, "[${link.room}] 网络已恢复但连接静默超时，立即重连")
+            socket.close(1000, "network restored, link silent")
+          }
+        }
+      }
     }
   }
 
@@ -244,6 +289,7 @@ class UpstreamForegroundService : Service() {
         watchNetwork()
         handler.removeCallbacks(sweep)
         handler.postDelayed(sweep, SWEEP_MS)
+        armWatchdog()
         return START_STICKY
       }
       else -> {
@@ -269,12 +315,14 @@ class UpstreamForegroundService : Service() {
           watchNetwork()
           handler.removeCallbacks(sweep)
           handler.postDelayed(sweep, SWEEP_MS)
+          armWatchdog()
           return START_STICKY
         }
         startForegroundCompat()
         stopped = false
         running = true
         openAll(links.keys.toList())
+        armWatchdog()
         return START_STICKY
       }
     }

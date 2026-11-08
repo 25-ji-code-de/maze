@@ -80,6 +80,31 @@ class RelayForegroundService : Service() {
     private const val EXTRA_AUTH = "auth"
     private const val EXTRA_IDENTITY = "identity"
     private const val EXTRA_SINCE = "since"
+
+    /** 静默看门狗：这么久没收到任何帧就当连接已死，主动拆（与上游服务、JS 侧同值）。 */
+    private const val WATCHDOG_MS = 25_000L
+    private const val SILENCE_LIMIT_MS = 75_000L
+
+    private const val PREFS = "relay_service"
+
+    /**
+     * 记住最后一次启动参数。系统把进程杀掉后用 START_STICKY 拉起的 intent 是 null，
+     * 没有这份记录就再也连不回去（参照 UpstreamForegroundService 的做法）。
+     */
+    private fun remember(context: Context, url: String, auth: String, identity: String) {
+      context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        .putString("url", url)
+        .putString("auth", auth)
+        .putString("identity", identity)
+        .apply()
+    }
+
+    private fun recall(context: Context): Triple<String, String, String>? {
+      val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      val url = prefs.getString("url", "").orEmpty()
+      if (url.isEmpty()) return null
+      return Triple(url, prefs.getString("auth", "").orEmpty(), prefs.getString("identity", "").orEmpty())
+    }
   }
 
   private val handler = Handler(Looper.getMainLooper())
@@ -92,6 +117,69 @@ class RelayForegroundService : Service() {
   private var url: String = ""
   private var auth: String = ""
   private var identity: String = ""
+  /** 最后收到一帧的时间；看门狗靠它识别「协议层 ping 探测不到」的僵尸连接。 */
+  private var lastFrameAt = 0L
+
+  /**
+   * 静默看门狗：WAN 断而 Wi-Fi 还在时 ping 不会报错，只能应用层兜底。
+   * close 走 onClosed → scheduleReconnect 的正常路径，不动 gen。
+   */
+  private val silenceWatchdog = object : Runnable {
+    override fun run() {
+      if (stopped) return
+      val socket = socket ?: return
+      // close() 对已关闭的 socket 返回 false：重连窗口内不会每 25s 刷一条日志
+      if (System.currentTimeMillis() - lastFrameAt > SILENCE_LIMIT_MS &&
+        socket.close(1000, "silence watchdog")
+      ) {
+        Log.w(TAG, "静默超过 ${SILENCE_LIMIT_MS}ms，看门狗拆连接")
+      }
+      handler.postDelayed(this, WATCHDOG_MS)
+    }
+  }
+
+  private fun armWatchdog() {
+    handler.removeCallbacks(silenceWatchdog)
+    handler.postDelayed(silenceWatchdog, WATCHDOG_MS)
+  }
+
+  /** 网络恢复时立刻检查：还挂在旧网络上的僵尸连接（静默超时）马上拆，不等看门狗。 */
+  private val networkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
+    override fun onAvailable(network: android.net.Network) {
+      if (stopped) return
+      handler.post {
+        if (stopped) return@post
+        val socket = socket ?: return@post
+        if (System.currentTimeMillis() - lastFrameAt > SILENCE_LIMIT_MS) {
+          Log.w(TAG, "网络已恢复但连接静默超时，立即重连")
+          socket.close(1000, "network restored, link silent")
+        }
+      }
+    }
+  }
+
+  private var networkRegistered = false
+
+  private fun watchNetwork() {
+    if (networkRegistered) return
+    try {
+      val manager = getSystemService(android.net.ConnectivityManager::class.java) ?: return
+      manager.registerDefaultNetworkCallback(networkCallback)
+      networkRegistered = true
+    } catch (e: Exception) {
+      Log.w(TAG, "network callback 注册失败: ${e.message}")
+    }
+  }
+
+  private fun unwatchNetwork() {
+    if (!networkRegistered) return
+    try {
+      getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback)
+    } catch (e: Exception) {
+      /* ignore */
+    }
+    networkRegistered = false
+  }
 
   override fun onCreate() {
     super.onCreate()
@@ -111,21 +199,31 @@ class RelayForegroundService : Service() {
         auth = intent.getStringExtra(EXTRA_AUTH) ?: return START_NOT_STICKY
         identity = intent.getStringExtra(EXTRA_IDENTITY) ?: ""
         val since = parseIntMap(intent.getStringExtra(EXTRA_SINCE))
+        remember(this, url, auth, identity)
         startForegroundCompat()
         stopped = false
         running = true
         restart(since)
+        watchNetwork()
+        armWatchdog()
         return START_STICKY
       }
       else -> {
-        // 被系统重启：没有参数就不要再拉起连接
+        // 被系统重启：没有参数就从持久化的启动参数重建，否则再也连不回去
         if (url.isEmpty()) {
-          stopSelf()
-          return START_NOT_STICKY
+          val saved = recall(this) ?: run {
+            stopSelf()
+            return START_NOT_STICKY
+          }
+          url = saved.first
+          auth = saved.second
+          identity = saved.third
         }
         startForegroundCompat()
         stopped = false
         restart(emptyMap())
+        watchNetwork()
+        armWatchdog()
         return START_STICKY
       }
     }
@@ -135,6 +233,7 @@ class RelayForegroundService : Service() {
     instance = null
     stopped = true
     running = false
+    unwatchNetwork()
     handler.removeCallbacksAndMessages(null)
     socket?.close(1000, "service stopped")
     socket = null
@@ -165,6 +264,7 @@ class RelayForegroundService : Service() {
       .readTimeout(0, TimeUnit.MILLISECONDS)
       .build()
     client = ok
+    lastFrameAt = System.currentTimeMillis()
 
     socket = ok.newWebSocket(request, object : WebSocketListener() {
       override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -187,6 +287,7 @@ class RelayForegroundService : Service() {
 
       override fun onMessage(webSocket: WebSocket, text: String) {
         if (myGen != gen) return
+        lastFrameAt = System.currentTimeMillis()
         handleFrame(webSocket, text)
       }
 
