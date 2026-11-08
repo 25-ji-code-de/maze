@@ -102,6 +102,12 @@ export class UpstreamClient {
   /** 有原生前台服务时，连接/心跳/重连/通知都在原生层，JS 只消费帧。 */
   private readonly useNative = nativeRelay.isAvailable;
   private nativeSubscriptions: Array<() => void> = [];
+  /**
+   * 待发队列巡检：ready 不常来（连接一直保持健康时再也不来），
+   * 超时发丢的条目靠这个周期扫出来补发。30s × 每条一次 listOutbox，
+   * 代价可以忽略。
+   */
+  private outboxSweep: ReturnType<typeof setInterval> | null = null;
 
   connect(settings: Settings): void {
     this.disconnect();
@@ -122,6 +128,10 @@ export class UpstreamClient {
       await this.loadRoom(settings.room);
       await this.refreshUnread();
       if (this.stopped) return;
+      this.outboxSweep = setInterval(() => {
+        if (this.stopped) return;
+        for (const room of this.links.keys()) this.flushOutbox(room);
+      }, 30_000);
       if (this.useNative) {
         this.startNative();
         return;
@@ -133,6 +143,10 @@ export class UpstreamClient {
   disconnect(): void {
     this.stopped = true;
     this.rosters.clear();
+    if (this.outboxSweep) {
+      clearInterval(this.outboxSweep);
+      this.outboxSweep = null;
+    }
     for (const unsubscribe of this.nativeSubscriptions) unsubscribe();
     this.nativeSubscriptions = [];
     if (this.useNative) nativeRelay.stopUpstream();
@@ -573,6 +587,9 @@ export class UpstreamClient {
    * 把待发消息交给 socket。没有 ack 可等，所以「已交出」只记在内存里：
    * 进程活着时重连不会重复投递；交出超过 HANDOFF_TIMEOUT_MS 还没被回显撤掉的
    * 视为发丢，下次 flush 会重发（进程被杀之后重开属于至少一次投递）。
+   *
+   * 触发点：ready 帧 + outboxSweep 周期巡检。只有 ready 不够——闪断恢复后
+   * 连接可能一直健康、再也不来 ready，超时的条目会永远等不到重发（真机实锤）。
    */
   private flushOutbox(room: string): void {
     const link = this.links.get(room);
@@ -581,6 +598,17 @@ export class UpstreamClient {
       for (const item of await listOutbox(room)) {
         const handedAt = this.handedOff.get(item.cmsgId);
         if (handedAt && Date.now() - handedAt < HANDOFF_TIMEOUT_MS) continue;
+        if (handedAt) {
+          // 超时重发前先查历史：回显可能只是丢在断线窗口里，其实已送达——
+          // 那就只撤队，别真的重发一条一模一样的（公屏复读很社死）
+          const recent = await listMessages(room, 200);
+          if (recent.some((message) => message.self && message.body === item.body)) {
+            this.handedOff.delete(item.cmsgId);
+            await removeOutbox(item.cmsgId);
+            await this.refreshPending(room);
+            continue;
+          }
+        }
         const sent = this.useNative
           ? nativeRelay.sendUpstream(room, item.body)
           : link.ws !== null && this.sendOverSocket(link, item.body);
