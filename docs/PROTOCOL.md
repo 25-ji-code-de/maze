@@ -4,6 +4,16 @@
 改 `src/net/` 或鉴权相关代码之前建议先读这个；上游行为里「看着像 bug」的部分在
 [QUIRKS.md](QUIRKS.md)，两者互补。
 
+## 引用消息的文字预览
+
+`Reply` v2 只发送被引用消息的时间戳，预览由客户端反查本地消息生成。
+引用卡片与输入框上方的待回复条共用 `src/sekai/reply.ts`，规则对齐
+`nightcord/ui-manager.js` 的 `extractPlainTextForReply` / `lookupReplyMeta`：
+移除嵌套引用、媒体与代码块标记，保留 Format 文字和 @提及，清除 Markdown 格式，
+正文超过 50 个字符加 `...`，换行改为空格；空正文只显示作者，查不到消息显示「回复消息」。
+AI 人设按聊天正文的显示规则归一，v1 自带的预览文字继续使用。
+源码对照日期：2026-11-09；引用卡片单行显示，空间不足时省略，点击可跳到完整原消息。
+
 ## 直连模式的协议流程
 
 2026-11 Nightcord 把后端从 Cloudflare 公共 demo 换成了自己的

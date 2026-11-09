@@ -101,7 +101,7 @@ function utf8Decode(bytes: Uint8Array): string {
   return out;
 }
 
-function base64DecodeUtf8(b64: string): string {
+export function base64DecodeUtf8(b64: string): string {
   return utf8Decode(decodeBase64(b64));
 }
 

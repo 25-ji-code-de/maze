@@ -9,9 +9,10 @@
 
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { color, radius, rgb, space, text } from '../../ui/theme';
+import { replyPreview, type ReplyMessage } from '../reply';
 import { ReplyIcon } from './icons';
 
-export type ReplyLookup = (ts: number) => { sender: string; body: string } | undefined;
+export type ReplyLookup = (ts: number) => ReplyMessage | undefined;
 
 export function SekaiReply({
   payload,
@@ -28,17 +29,7 @@ export function SekaiReply({
   const ts = Number(payload);
   const valid = Number.isFinite(ts) && ts > 0;
 
-  let label = preview ?? '';
-  if (!label && valid && lookup) {
-    const target = lookup(ts);
-    if (target) {
-      // 被回复的消息自己可能也带 Reply token（回复套回复）：预览里剥掉，只留可见文字
-      const visible = target.body.replace(/^(?:<\$SEKAI:(?:Reply|Re)[^>]*>[ \t]*)+/, '');
-      const body = visible.replace(/\s+/g, ' ').trim();
-      label = target.sender ? `${target.sender}: ${body}` : body;
-    }
-  }
-  if (!label) label = '回复消息';
+  const label = preview || replyPreview(valid ? lookup?.(ts) : undefined);
 
   return (
     <Pressable
@@ -52,7 +43,7 @@ export function SekaiReply({
       <View style={styles.accent}>
         <ReplyIcon size={12} color={rgb(color.accent)} />
       </View>
-      <Text style={styles.content} numberOfLines={2}>
+      <Text style={styles.content} numberOfLines={1} ellipsizeMode="tail">
         {label}
       </Text>
     </Pressable>
@@ -62,9 +53,9 @@ export function SekaiReply({
 const styles = StyleSheet.create({
   chip: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     alignSelf: 'flex-start',
-    maxWidth: 360,
+    maxWidth: '100%',
     marginBottom: space.xs,
     backgroundColor: rgb(color.surfaceCard),
     borderRadius: radius.sm,

@@ -26,6 +26,7 @@ import { MentionSuggestions, type MentionCandidate } from '../sekai/components/M
 import { StickerSuggestions } from '../sekai/components/StickerSuggestions';
 import { SekaiBody } from '../sekai/render';
 import { forwardBadge, parsePersonaMessage } from '../sekai/personas';
+import { replyPreview } from '../sekai/reply';
 import { formatMessageTime } from './timestamp';
 import { applySugar } from '../sekai/sugar';
 import { AI_PERSONAS } from '../sekai/personas';
@@ -352,7 +353,7 @@ export function ChatScreen({
       {replyTo ? (
         <View style={styles.replyBar}>
           <Text style={styles.replyBarText} numberOfLines={1}>
-            ↩ {replyTo.sender}：{replyTo.body.replace(/\s+/g, ' ').slice(0, 40)}
+            ↩ {replyPreview(replyTo)}
           </Text>
           <Pressable onPress={() => setReplyTo(null)} hitSlop={10}>
             <Text style={styles.replyBarClose}>取消</Text>
