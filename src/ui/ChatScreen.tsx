@@ -291,7 +291,7 @@ export function ChatScreen({
         data={reversed}
         keyExtractor={(item) => `${item.source}|${item.room}|${item.seq}`}
         contentContainerStyle={styles.list}
-        renderItem={({ item }) => {
+        renderItem={({ item, index }) => {
           // 自己发的（包括自己 @everyone）不标 @你——那是叫别人的
           const mine = !item.self && isMentioned(item.body, state.identity, state.identityId);
           // AI 代发：正文带 `[人设名]` 时，作者显示人设、后面挂「由 X 转发」，
@@ -299,6 +299,14 @@ export function ChatScreen({
           const persona = parsePersonaMessage(item.body);
           const author = persona ? persona.persona : item.sender || '未知';
           const body = persona ? persona.text : item.body;
+          // 相邻同作者的消息折叠：名字只出现在组头，时戳挂在每条正文的行尾
+          // （Discord cozy 的布局变体；比对的 author 要带人设，否则同一人发的
+          // 人设消息和本人消息会被错误地折进一组）
+          const prev = reversed[index + 1];
+          const prevAuthor = prev
+            ? (parsePersonaMessage(prev.body)?.persona ?? (prev.sender || '未知'))
+            : null;
+          const showHeader = prevAuthor === null || prev.sender !== item.sender || prevAuthor !== author;
           return (
             <Pressable
               // 长按一条消息就当作「回复这条」：比在每行塞一个按钮干净
@@ -312,20 +320,24 @@ export function ChatScreen({
                 flashTs === item.ts && styles.rowFlash,
               ]}
             >
-              <View style={styles.senderRow}>
-                <Text style={[styles.sender, item.self && styles.self]}>{author}</Text>
-                {persona ? (
-                  <Text style={styles.forwardTag}>{forwardBadge(item.sender || '未知')}</Text>
-                ) : null}
-                {mine ? <Text style={styles.mentionTag}>@你</Text> : null}
+              {showHeader ? (
+                <View style={styles.senderRow}>
+                  <Text style={[styles.sender, item.self && styles.self]}>{author}</Text>
+                  {persona ? (
+                    <Text style={styles.forwardTag}>{forwardBadge(item.sender || '未知')}</Text>
+                  ) : null}
+                  {mine ? <Text style={styles.mentionTag}>@你</Text> : null}
+                </View>
+              ) : null}
+              <View style={styles.bodyRow}>
+                <SekaiBody
+                  body={body}
+                  style={styles.body}
+                  onJumpTo={jumpTo}
+                  lookup={(ts) => byTs.get(ts)}
+                />
                 <Text style={styles.time}>{formatMessageTime(item.ts)}</Text>
               </View>
-              <SekaiBody
-                body={body}
-                style={styles.body}
-                onJumpTo={jumpTo}
-                lookup={(ts) => byTs.get(ts)}
-              />
             </Pressable>
           );
         }}
@@ -521,11 +533,12 @@ const styles = StyleSheet.create({
     paddingLeft: 4,
   },
   senderRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  bodyRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   memberCount: { color: rgb(color.accent), fontSize: text.meta, marginTop: 2 },
   forwardTag: { flexShrink: 1, color: rgb(color.fgSubtle), fontSize: 11 },
-  // 时间靠右，与上游「作者 · 转发 · 时间」的顺序一致
+  // 时戳挂在正文行尾（折叠布局里不再跟名字挤一行）；顶对齐让多行正文也贴着首行
   time: {
-    marginLeft: 'auto',
+    paddingTop: 3,
     color: rgb(color.fgSubtle),
     fontSize: 11,
     fontVariant: ['tabular-nums'],
@@ -533,7 +546,7 @@ const styles = StyleSheet.create({
   mentionTag: { color: rgb(color.warning), fontSize: 11, fontWeight: '700' },
   sender: { color: rgb(color.fgMuted), fontSize: 12 },
   self: { color: rgb(color.accent) },
-  body: { color: rgb(color.fg), fontSize: 15, lineHeight: 21 },
+  body: { flex: 1, color: rgb(color.fg), fontSize: 15, lineHeight: 21 },
   pending: { color: rgb(color.fgMuted), fontSize: 12, paddingHorizontal: 16, paddingBottom: 4 },
   replyBar: {
     flexDirection: 'row',
