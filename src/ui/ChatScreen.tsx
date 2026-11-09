@@ -330,12 +330,16 @@ export function ChatScreen({
                 </View>
               ) : null}
               <View style={styles.bodyRow}>
-                <SekaiBody
-                  body={body}
-                  style={styles.body}
-                  onJumpTo={jumpTo}
-                  lookup={(ts) => byTs.get(ts)}
-                />
+                {/* SekaiBody 的根 View 不吃 style（只传给内部 Text），
+                    要占满行宽把时戳顶到右缘得自己包一层 */}
+                <View style={styles.bodyFill}>
+                  <SekaiBody
+                    body={body}
+                    style={styles.body}
+                    onJumpTo={jumpTo}
+                    lookup={(ts) => byTs.get(ts)}
+                  />
+                </View>
                 <Text style={styles.time}>{formatMessageTime(item.ts)}</Text>
               </View>
             </Pressable>
@@ -534,6 +538,7 @@ const styles = StyleSheet.create({
   },
   senderRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   bodyRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  bodyFill: { flex: 1 },
   memberCount: { color: rgb(color.accent), fontSize: text.meta, marginTop: 2 },
   forwardTag: { flexShrink: 1, color: rgb(color.fgSubtle), fontSize: 11 },
   // 时戳挂在正文行尾（折叠布局里不再跟名字挤一行）；顶对齐让多行正文也贴着首行
