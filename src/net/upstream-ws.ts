@@ -97,6 +97,8 @@ export class UpstreamClient {
    * 否则写进僵尸 socket 的消息会让「等待确认」横幅永久卡住（真机实锤过）。
    */
   private handedOff = new Map<string, number>();
+  /** 正在 flushOutbox 的房间：同房间并发 flush 会重复投递（见 flushOutbox） */
+  private flushing = new Set<string>();
   /** 每个房间的在线成员。服务端不发完整名单，只推增量，所以只能自己攒。 */
   private rosters = new Map<string, Member[]>();
   /** 有原生前台服务时，连接/心跳/重连/通知都在原生层，JS 只消费帧。 */
@@ -203,8 +205,14 @@ export class UpstreamClient {
     const cmsgId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     await addOutbox({ cmsgId, room, body: trimmed, createdAt: Date.now() });
     await this.refreshPending(room);
+
     if (this.useNative) {
-      if (nativeRelay.sendUpstream(room, trimmed)) this.handedOff.set(cmsgId, Date.now());
+      // 离线/未 ready 就只暂存不投递：outbox 是唯一事实来源，等 ready 后由
+      // flushOutbox 统一补发。塞进原生队列没有好处——它容量 20、满了会静默丢。
+      const link = this.links.get(room);
+      if (link?.ready && nativeRelay.sendUpstream(room, trimmed)) {
+        this.handedOff.set(cmsgId, Date.now());
+      }
       return;
     }
     this.flushOutbox(room);
@@ -595,26 +603,34 @@ export class UpstreamClient {
   private flushOutbox(room: string): void {
     const link = this.links.get(room);
     if (!link?.ready) return;
+    // 防重入：ready 帧触发的 flush 和 30s 巡检可能同一时刻跑，
+    // 两个并发流程都读过 listOutbox、都还没记 handedOff 就会重复投递（真机实锤复读）
+    if (this.flushing.has(room)) return;
+    this.flushing.add(room);
     void (async () => {
-      for (const item of await listOutbox(room)) {
-        const handedAt = this.handedOff.get(item.cmsgId);
-        if (handedAt && Date.now() - handedAt < HANDOFF_TIMEOUT_MS) continue;
-        if (handedAt) {
-          // 超时重发前先查历史：回显可能只是丢在断线窗口里，其实已送达——
-          // 那就只撤队，别真的重发一条一模一样的（公屏复读很社死）
-          const recent = await listMessages(room, 200);
-          if (recent.some((message) => message.self && message.body === item.body)) {
-            this.handedOff.delete(item.cmsgId);
-            await removeOutbox(item.cmsgId);
-            await this.refreshPending(room);
-            continue;
+      try {
+        for (const item of await listOutbox(room)) {
+          const handedAt = this.handedOff.get(item.cmsgId);
+          if (handedAt && Date.now() - handedAt < HANDOFF_TIMEOUT_MS) continue;
+          if (handedAt) {
+            // 超时重发前先查历史：回显可能只是丢在断线窗口里，其实已送达——
+            // 那就只撤队，别真的重发一条一模一样的（公屏复读很社死）
+            const recent = await listMessages(room, 200);
+            if (recent.some((message) => message.self && message.body === item.body)) {
+              this.handedOff.delete(item.cmsgId);
+              await removeOutbox(item.cmsgId);
+              await this.refreshPending(room);
+              continue;
+            }
           }
+          const sent = this.useNative
+            ? nativeRelay.sendUpstream(room, item.body)
+            : link.ws !== null && this.sendOverSocket(link, item.body);
+          if (!sent) return;
+          this.handedOff.set(item.cmsgId, Date.now());
         }
-        const sent = this.useNative
-          ? nativeRelay.sendUpstream(room, item.body)
-          : link.ws !== null && this.sendOverSocket(link, item.body);
-        if (!sent) return;
-        this.handedOff.set(item.cmsgId, Date.now());
+      } finally {
+        this.flushing.delete(room);
       }
     })();
   }

@@ -342,7 +342,11 @@ export function ChatScreen({
       />
 
       {state.pending.length > 0 ? (
-        <Text style={styles.pending}>{state.pending.length} 条待发送，等待中继确认…</Text>
+        <Text style={styles.pending}>
+          {state.status === 'online'
+            ? `${state.pending.length} 条待发送，等待中继确认…`
+            : `离线中：${state.pending.length} 条已暂存，恢复后自动发送`}
+        </Text>
       ) : null}
 
       {replyTo ? (

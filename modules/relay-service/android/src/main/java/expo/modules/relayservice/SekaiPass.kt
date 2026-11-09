@@ -143,12 +143,20 @@ object SekaiPass {
       return
     }
     io.execute {
-      // 排到队尾时前一次刷新可能已经完成，那就直接用，别拿新的 refresh token 再刷一次
-      val fresh = access
-      if (!force && fresh.isNotEmpty() && System.currentTimeMillis() < expiresAt - EXPIRY_MARGIN_MS) {
-        return@execute onDone(fresh)
+      // 无论哪一步炸掉都必须回调：onDone 不归会让调用方的 connecting 标志永远卡住，
+      // 重连彻底停摆、界面停在「连接中」（真机实锤：200 + 非 JSON 的拦截页会让
+      // JSONObject 构造抛异常，异常被 executor 静默吞掉，onDone 永远不来）
+      try {
+        // 排到队尾时前一次刷新可能已经完成，那就直接用，别拿新的 refresh token 再刷一次
+        val fresh = access
+        if (!force && fresh.isNotEmpty() && System.currentTimeMillis() < expiresAt - EXPIRY_MARGIN_MS) {
+          return@execute onDone(fresh)
+        }
+        onDone(if (refreshBlocking()) access else null)
+      } catch (e: Exception) {
+        Log.w(TAG, "token refresh crashed: ${e.message}")
+        onDone(null)
       }
-      onDone(if (refreshBlocking()) access else null)
     }
   }
 
@@ -167,7 +175,13 @@ object SekaiPass {
       Log.w(TAG, "refresh failed: $body")
       return false
     }
-    val stored = store(JSONObject(body))
+    val stored = try {
+      store(JSONObject(body))
+    } catch (e: Exception) {
+      // 200 不等于 JSON：热点拦截页/网关报错页都会走到这
+      Log.w(TAG, "token response not JSON: ${e.message}")
+      false
+    }
     if (stored) Log.i(TAG, "token refreshed until ${java.util.Date(expiresAt)}")
     return stored
   }
