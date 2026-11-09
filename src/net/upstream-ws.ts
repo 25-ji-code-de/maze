@@ -37,6 +37,7 @@ import * as nativeRelay from '../../modules/relay-service';
 import { type Member, applyPresence, readPresence } from '../sekai/presence';
 import { ensureGuestSession } from './guest-session';
 import { deliver } from './inbox';
+import { uuid, VoiceError } from '../voice/manager.ts';
 
 const RECONNECT_MIN_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
@@ -105,6 +106,23 @@ export class UpstreamClient {
   private readonly useNative = nativeRelay.isAvailable;
   private nativeSubscriptions: Array<() => void> = [];
   /**
+   * voice:ticket 的往返：JS 发 {type:'voice:ticket', requestId}（借文字聊天的
+   * socket 当信令通道），服务端在同一条连接上回带 ticket 或 code。
+   * 响应帧在 handleFrame 里按 requestId 认领。
+   */
+  private voiceTickets = new Map<string, {
+    room: string;
+    resolve: (ticket: string) => void;
+    reject: (error: VoiceError) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }>();
+  /** VoiceSession 挂上来收 voice:state 快照；语音未启用时为 null。 */
+  onVoiceState: ((snapshot: unknown) => void) | null = null;
+
+  setVoiceStateHandler(handler: ((snapshot: unknown) => void) | null): void {
+    this.onVoiceState = handler;
+  }
+  /**
    * 待发队列巡检：ready 不常来（连接一直保持健康时再也不来），
    * 超时发丢的条目靠这个周期扫出来补发。30s × 每条一次 listOutbox，
    * 代价可以忽略。
@@ -145,6 +163,12 @@ export class UpstreamClient {
   disconnect(): void {
     this.stopped = true;
     this.rosters.clear();
+    for (const pending of this.voiceTickets.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new VoiceError('chat_unavailable'));
+    }
+    this.voiceTickets.clear();
+    this.onVoiceState = null;
     if (this.outboxSweep) {
       clearInterval(this.outboxSweep);
       this.outboxSweep = null;
@@ -232,6 +256,60 @@ export class UpstreamClient {
   async markRoomRead(room: string): Promise<void> {
     await this.markRead(room);
     chatStore.setMentions(room, 0);
+  }
+
+  // --- 语音信令 ---------------------------------------------------------------
+  // 语音频道的 SDP/媒体走 HTTP + WebRTC（见 src/voice/），只有 ticket 和
+  // presence 快照借道文字聊天的 socket：ticket 是发出去等同连接回帧的往返，
+  // voice:state 是服务端推的广播，都在 handleFrame 里分派。
+
+  /** 语音 REST 的 base（wss:// upstream → https://）。语音未启用时为空串。 */
+  voiceBase(): string {
+    return this.source.replace(/^wss:/, 'https:');
+  }
+
+  /** 当前身份（session 帧攒下的 profile）。语音 join 前用它判登录态和 identity。 */
+  currentProfile(): { id: string; authenticated: boolean } | null {
+    const profile = this.profile;
+    if (!profile?.id) return null;
+    return { id: profile.id, authenticated: profile.authenticated === true };
+  }
+
+  /**
+   * 经文字聊天 socket 申请 voice ticket。
+   * reject 的 error.code：chat_unavailable（连接没就绪）、ticket_timeout，
+   * 或服务端回的 code（login_required 等）。
+   */
+  requestVoiceTicket(room: string): Promise<string> {
+    const requestId = uuid();
+    return new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.voiceTickets.delete(requestId);
+        reject(new VoiceError('ticket_timeout'));
+      }, 10_000);
+      this.voiceTickets.set(requestId, { room, resolve, reject, timer });
+      const frame = JSON.stringify({ type: 'voice:ticket', requestId });
+      let sent: boolean;
+      if (this.useNative) {
+        sent = nativeRelay.sendUpstreamControl(room, frame);
+      } else {
+        const link = this.links.get(room);
+        sent = false;
+        if (link?.ready && link.ws) {
+          try {
+            link.ws.send(frame);
+            sent = true;
+          } catch {
+            sent = false;
+          }
+        }
+      }
+      if (!sent) {
+        clearTimeout(timer);
+        this.voiceTickets.delete(requestId);
+        reject(new VoiceError('chat_unavailable'));
+      }
+    });
   }
 
   // --- 连接 ---------------------------------------------------------------
@@ -445,6 +523,25 @@ export class UpstreamClient {
     try {
       frame = JSON.parse(raw) as Record<string, unknown>;
     } catch {
+      return;
+    }
+
+    // 语音帧先认领：错误形态 {type:'voice:ticket', requestId, code} 也带 code 字段，
+    // 不先拦就会被当成聊天错误帧弹到状态栏
+    if (frame.type === 'voice:ticket') {
+      const requestId = typeof frame.requestId === 'string' ? frame.requestId : '';
+      const pending = requestId ? this.voiceTickets.get(requestId) : undefined;
+      if (pending) {
+        clearTimeout(pending.timer);
+        this.voiceTickets.delete(requestId);
+        if (typeof frame.ticket === 'string') pending.resolve(frame.ticket);
+        else pending.reject(new VoiceError(typeof frame.code === 'string' ? frame.code : 'voice_unavailable'));
+      }
+      return;
+    }
+
+    if (frame.type === 'voice:state') {
+      this.onVoiceState?.(frame.snapshot);
       return;
     }
 

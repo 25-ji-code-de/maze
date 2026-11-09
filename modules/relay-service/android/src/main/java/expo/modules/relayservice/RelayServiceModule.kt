@@ -111,6 +111,11 @@ class RelayServiceModule : Module() {
       UpstreamForegroundService.sendMessage(room, text)
     }
 
+    /** 语音信令帧原样上 socket（voice:ticket 等，不包 message 壳）；未 ready 返回 false。 */
+    Function("sendUpstreamControl") { room: String, frameJson: String ->
+      UpstreamForegroundService.sendControl(room, frameJson)
+    }
+
     /** 某个房间的在线名单（JSON 数组字符串）。原生一直收帧，这份比 JS 侧准。 */
     Function("roomMembers") { room: String -> UpstreamForegroundService.roomMembers(room) }
 

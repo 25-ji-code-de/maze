@@ -22,6 +22,7 @@ type NativeRelayModule = {
   startUpstream(origin: string, roomsJson: string, name: string): boolean;
   stopUpstream(): void;
   sendUpstream(room: string, text: string): boolean;
+  sendUpstreamControl(room: string, frameJson: string): boolean;
   guestCookie(): string;
   roomMembers(room: string): string;
   authState(): AuthState;
@@ -97,6 +98,15 @@ export function isUpstreamRunning(): boolean {
 export function sendUpstream(room: string, text: string): boolean {
   if (!native) return false;
   return native.sendUpstream(room, text);
+}
+
+/**
+ * 控制帧原样上 socket（voice:ticket 等语音信令，不包 message 壳）。
+ * @returns false = 连接未 ready，调用方应视作 chat_unavailable 稍后重试
+ */
+export function sendUpstreamControl(room: string, frameJson: string): boolean {
+  if (!native) return false;
+  return native.sendUpstreamControl(room, frameJson);
 }
 
 // --- SEKAI Pass ---------------------------------------------------------

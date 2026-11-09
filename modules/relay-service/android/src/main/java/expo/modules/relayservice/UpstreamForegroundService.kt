@@ -118,6 +118,12 @@ class UpstreamForegroundService : Service() {
 
     fun sendMessage(room: String, text: String): Boolean = instance?.sendTo(room, text) ?: false
 
+  /**
+   * 语音信令等控制帧原样上 socket（不包 message 壳）。
+   * 不排队：没 ready 就拒，调用方（VoiceManager）有自己的超时与重试节奏。
+   */
+  fun sendControl(room: String, frameJson: String): Boolean = instance?.sendControlTo(room, frameJson) ?: false
+
     fun guestCookie(): String = instance?.cookie ?: lastCookie
 
     /**
@@ -678,6 +684,18 @@ class UpstreamForegroundService : Service() {
     val socket = link.socket ?: return false
     return try {
       socket.send(JSONObject().apply { put("message", body) }.toString())
+    } catch (e: Exception) {
+      false
+    }
+  }
+
+  /** 见 companion.sendControl 的注释：只认 ready 的连接，失败由 JS 侧决定怎么办。 */
+  private fun sendControlTo(room: String, frameJson: String): Boolean {
+    val link = links[room] ?: return false
+    if (!link.ready) return false
+    val socket = link.socket ?: return false
+    return try {
+      socket.send(frameJson)
     } catch (e: Exception) {
       false
     }
