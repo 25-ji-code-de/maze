@@ -27,6 +27,8 @@ import { chatStore } from '../store.ts';
 export type VoiceBridge = {
   /** https://chat.nightcord.de5.net 这样的 REST base */
   voiceBase(): string;
+  /** 语音 REST 要带的 Origin（上游按白名单校验） */
+  webOrigin(): string;
   currentProfile(): { id: string; authenticated: boolean } | null;
   requestVoiceTicket(room: string): Promise<string>;
   setVoiceStateHandler(handler: ((snapshot: unknown) => void) | null): void;
@@ -42,6 +44,7 @@ export class VoiceSession {
   private manager: VoiceManager | null = null;
   private deps: VoiceManagerDeps | null = null;
   private room = '';
+  private boundBase = '';
   private joinedIdentity: string | null = null;
   private readonly unsubscribeStore: () => void;
 
@@ -56,16 +59,23 @@ export class VoiceSession {
     return this.manager;
   }
 
-  /** 绑定房间（切房间时重复调用；同房间重复调用是 no-op）。 */
+  /**
+   * 绑定房间（切房间时重复调用；同房间重复调用是 no-op）。
+   * base 变了（典型：attach 发生在 connect 之前、source 还是空串）也会重建，
+   * 否则 manager 手里握着空 base，discover 永远 404。
+   */
   attach(room: string): VoiceManager {
-    if (this.manager && this.room === room) return this.manager;
+    const base = this.bridge.voiceBase();
+    if (this.manager && this.room === room && this.boundBase === base) return this.manager;
     this.manager?.destroy();
     this.room = room;
+    this.boundBase = base;
     const profile = this.bridge.currentProfile();
     this.joinedIdentity = profile?.id ?? null;
     this.deps = {
-      base: this.bridge.voiceBase(),
+      base,
       room,
+      origin: this.bridge.webOrigin(),
       identity: profile?.id ?? '',
       authenticated: profile?.authenticated === true,
       ticket: () => this.bridge.requestVoiceTicket(room),

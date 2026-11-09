@@ -102,6 +102,8 @@ export interface VoiceManagerDeps {
   /** 当前用户 id：guest:<uuid> 或 sekai:<id>。登录态变化后由集成层更新 deps 再重 join。 */
   identity: string;
   authenticated: boolean;
+  /** 语音 REST 的 Origin 头：浏览器靠隐式携带，RN 必须显式带，否则被上游 403 */
+  origin?: string;
   /** 经文字聊天 WS 拿 voice ticket（voice:ticket 帧的往返）。reject 时带 code。 */
   ticket: () => Promise<string>;
   fetchImpl?: typeof fetch;

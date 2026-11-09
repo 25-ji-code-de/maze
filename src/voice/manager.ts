@@ -189,6 +189,13 @@ export class VoiceManager {
     return `${this.deps.base}/api/room/${encodeURIComponent(this.deps.room)}/voice`;
   }
 
+  private headers(membership: Membership | null): Record<string, string> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.deps.origin) headers.Origin = this.deps.origin;
+    if (membership) headers.Authorization = `Bearer ${membership.token}`;
+    return headers;
+  }
+
   private async request(
     action: string,
     input: Record<string, unknown> = {},
@@ -198,7 +205,7 @@ export class VoiceManager {
     if (!membership) throw this.error('membership_expired');
     const response = await this.fetcher(`${membership.base}/${action}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${membership.token}` },
+      headers: this.headers(membership),
       body: JSON.stringify(input),
       signal: AbortSignal.timeout(options.timeoutMs ?? 15000),
     } as RequestInit);
@@ -212,12 +219,15 @@ export class VoiceManager {
     try {
       const response = await this.fetcher(`${this.apiBase()}/config`, {
         cache: 'no-store',
+        headers: this.headers(null),
         signal: AbortSignal.timeout(8000),
       } as RequestInit);
       const value = (await response.json()) as { enabled?: boolean; loginRequired?: boolean };
       this.state.available = response.ok && value.enabled === true && !!this.deps.mediaDevices;
       this.state.loginRequired = value.loginRequired !== false;
-    } catch {
+      if (__DEV__) console.log('[voice] discover', this.deps.room, response.status, JSON.stringify(value), 'available =', this.state.available);
+    } catch (error) {
+      if (__DEV__) console.log('[voice] discover 失败', this.deps.room, String(error));
       this.state.available = false;
     }
     this.emit();
@@ -796,7 +806,7 @@ export class VoiceManager {
   }
 }
 
-type Snapshot = {
+export type Snapshot = {
   revision: number;
   members: VoiceMember[];
 };

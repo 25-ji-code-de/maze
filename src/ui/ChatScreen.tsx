@@ -32,6 +32,7 @@ import { AI_PERSONAS } from '../sekai/personas';
 import { type StickerIndex, isLoaded, loadStickerIndex, peekIndex } from '../sekai/stickers';
 import { setViewingRoom } from '../notify';
 import { chatStore, type Status } from '../store';
+import { VoicePanel } from './VoicePanel';
 import { color, radius, rgb, space, text, weight } from './theme';
 
 const STATUS_TEXT: Record<Status, string> = {
@@ -356,6 +357,8 @@ export function ChatScreen({
           }, 120);
         }}
       />
+
+      {settings.mode === 'direct' ? <VoicePanel room={room} /> : null}
 
       {state.pending.length > 0 ? (
         <Text style={styles.pending}>

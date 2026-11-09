@@ -62,6 +62,7 @@ function setup(options: BridgeOptions = {}) {
   let stateHandler: ((snapshot: unknown) => void) | null = null;
   const bridge: VoiceBridge = {
     voiceBase: () => 'https://chat.example',
+    webOrigin: () => 'https://nightcord.example',
     currentProfile: () => options.profile ?? { id: 'sekai:user-1', authenticated: true },
     requestVoiceTicket: async (room) => {
       tickets.push(room);

@@ -268,6 +268,11 @@ export class UpstreamClient {
     return this.source.replace(/^wss:/, 'https:');
   }
 
+  /** 语音 REST 要带的 Origin（上游按白名单校验）。 */
+  webOrigin(): string {
+    return WEB_ORIGIN;
+  }
+
   /** 当前身份（session 帧攒下的 profile）。语音 join 前用它判登录态和 identity。 */
   currentProfile(): { id: string; authenticated: boolean } | null {
     const profile = this.profile;
