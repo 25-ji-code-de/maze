@@ -33,7 +33,7 @@ import { AI_PERSONAS } from '../sekai/personas';
 import { type StickerIndex, isLoaded, loadStickerIndex, peekIndex } from '../sekai/stickers';
 import { setViewingRoom } from '../notify';
 import { chatStore, type Status } from '../store';
-import { VoicePanel } from './VoicePanel';
+import { VoiceBar, VoiceProvider, VoiceToggle } from './VoicePanel';
 import { color, radius, rgb, space, text, weight } from './theme';
 
 const STATUS_TEXT: Record<Status, string> = {
@@ -256,36 +256,42 @@ export function ChatScreen({
     .join(' · ');
 
   return (
-    <KeyboardAvoidingView
-      style={styles.root}
-      // 项目开了 edgeToEdge，adjustResize 不再改变窗口高度，键盘会直接盖住输入栏。
-      // KeyboardAvoidingView 按键盘与自身底边算重叠高度，所以两个平台都交给它。
-      behavior="padding"
-    >
-      <View style={styles.header}>
-        <View style={styles.headerLeft}>
-          <Pressable onPress={onBack} hitSlop={12}>
-            <Text style={styles.back}>‹ 房间</Text>
-          </Pressable>
-          <Text style={styles.room}># {room}</Text>
-          {/* 一行只放一件事：连上了就显示有几个人（可点开名单），没连上就说明为什么没连上。
-              两行并排会挤在一起，也没必要——「在线」和「3 人在线」本来就是同一件事的两种说法。 */}
-          {state.status === 'online' ? (
-            <Pressable
-              onPress={() => {
-                // 先向原生层要一次：后台漏掉的 presence 帧只能在这里补齐
-                chatClient.refreshMembers(room);
-                setMembersOpen(true);
-              }}
-              hitSlop={8}
-            >
-              <Text style={styles.memberCount}>{state.members.length} 人在线</Text>
+    <VoiceProvider room={room} enabled={settings.mode === 'direct'}>
+      <KeyboardAvoidingView
+        style={styles.root}
+        // 项目开了 edgeToEdge，adjustResize 不再改变窗口高度，键盘会直接盖住输入栏。
+        // KeyboardAvoidingView 按键盘与自身底边算重叠高度，所以两个平台都交给它。
+        behavior="padding"
+      >
+        <View style={styles.header}>
+          <View style={styles.headerLeft}>
+            <Pressable onPress={onBack} hitSlop={12}>
+              <Text style={styles.back}>‹ 房间</Text>
             </Pressable>
-          ) : (
-            <Text style={styles.status}>{statusLine}</Text>
-          )}
+            <Text style={styles.room}># {room}</Text>
+            {/* 一行只放一件事：连上了就显示有几个人（可点开名单），没连上就说明为什么没连上。
+                两行并排会挤在一起，也没必要——「在线」和「3 人在线」本来就是同一件事的两种说法。 */}
+            {state.status === 'online' ? (
+              <Pressable
+                onPress={() => {
+                  // 先向原生层要一次：后台漏掉的 presence 帧只能在这里补齐
+                  chatClient.refreshMembers(room);
+                  setMembersOpen(true);
+                }}
+                hitSlop={8}
+              >
+                <Text style={styles.memberCount}>{state.members.length} 人在线</Text>
+              </Pressable>
+            ) : (
+              <Text style={styles.status}>{statusLine}</Text>
+            )}
+          </View>
+          {/* 语音入口：Discord 式紧凑 pill，房间不支持语音时不渲染（VoiceToggle 自己判断） */}
+          <VoiceToggle />
         </View>
-      </View>
+
+        {/* 语音面板挂在顶栏下方：有人在语音时自己展开，已加入时变通话控制条 */}
+        <VoiceBar />
 
       <FlatList
         ref={listRef}
@@ -358,8 +364,6 @@ export function ChatScreen({
           }, 120);
         }}
       />
-
-      {settings.mode === 'direct' ? <VoicePanel room={room} /> : null}
 
       {state.pending.length > 0 ? (
         <Text style={styles.pending}>
@@ -512,7 +516,8 @@ export function ChatScreen({
           }}
         />
       ) : null}
-    </KeyboardAvoidingView>
+      </KeyboardAvoidingView>
+    </VoiceProvider>
   );
 }
 

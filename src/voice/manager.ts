@@ -169,6 +169,11 @@ export class VoiceManager {
     return { ...this.state, members: [...this.state.members], devices: [...this.state.devices] };
   }
 
+  /** 自己在服务端语音成员表里的 id；UI 靠它在成员列表里标「（您）」。未加入为 null。 */
+  get selfMemberId(): string | null {
+    return this.membership?.memberId ?? null;
+  }
+
   subscribe(listener: (state: VoiceState) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);

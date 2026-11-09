@@ -92,6 +92,40 @@ export function DownloadIcon(props: IconProps) {
   );
 }
 
+/** 语音开关的耳机图标（路径抄自上游 voice-ui.js 的 voice-trigger）。 */
+export function HeadsetIcon(props: IconProps) {
+  return (
+    <Frame {...props}>
+      <Path d="M3 14v-3a9 9 0 0 1 18 0v3" />
+      <Rect x="3" y="12" width="4" height="8" rx="2" />
+      <Rect x="17" y="12" width="4" height="8" rx="2" />
+    </Frame>
+  );
+}
+
+/** 语音成员行的麦克风图标。 */
+export function MicIcon(props: IconProps) {
+  return (
+    <Frame {...props}>
+      <Path d="M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0z" />
+      <Path d="M6 11a6 6 0 0 0 12 0" />
+      <Path d="M12 17v4" />
+    </Frame>
+  );
+}
+
+/** 静音状态麦克风（在 MicIcon 上加一条斜杠）。 */
+export function MicOffIcon(props: IconProps) {
+  return (
+    <Frame {...props}>
+      <Path d="M3 3l18 18" />
+      <Path d="M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-.5 1.7M15 11V6a3 3 0 0 0-5.1-2.1" />
+      <Path d="M17.8 11.5a6 6 0 0 1-1.2 3.4M6.5 6.8A6 6 0 0 0 6 11" />
+      <Path d="M12 17v4" />
+    </Frame>
+  );
+}
+
 /** 回复卡左侧的回复箭头（上游是实心 fill，不是线稿）。 */
 export function ReplyIcon({ size = 12, color }: IconProps) {
   return (
