@@ -6,7 +6,7 @@
 #
 # 安卓构建入口。固定 JDK / SDK 路径，避免默认的 JDK 27 让 Gradle 直接罢工。
 #
-#   ./scripts/android.sh            # 等同 npx expo run:android（会启动 Metro、安装、拉起）
+#   ./scripts/android.sh            # 同步原生配置后启动 Metro、安装、拉起
 #   ./scripts/android.sh build      # 只打 debug APK
 #   ./scripts/android.sh install    # 只安装到已连接设备
 #
@@ -43,6 +43,11 @@ if [[ "${ANDROID_ALL_ABIS:-0}" != "1" ]]; then
 fi
 
 cd "$ROOT"
+
+# android/ 不入库；拉取新的 app.json / 图标不会自动更新已有的原生资源。
+# Gradle 和 expo run:android 都会复用现有工程，先 prebuild 才能把改动带进 APK。
+# Expo 58 默认会清理原生工程，必须 --no-clean 保留 Gradle / C++ 的增量构建缓存。
+npx expo prebuild --platform android --no-install --no-clean
 
 case "${1:-run}" in
   build)
