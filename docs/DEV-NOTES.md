@@ -40,3 +40,22 @@ RN autolinking 把包名缓存在 `android/build/generated/autolinking/autolinki
 理由：expo-router 会拖进 `react-native-screens`/`reanimated`/`gesture-handler`
 一整套 peer 依赖，而 v1 只有两个界面、一个深链入口，收益不抵版本风险。
 后续要加多房间列表时再引入路由。
+
+## OkHttp WebSocket：僵尸连接必须 cancel()，不能 close()（2026-11-09 事故）
+
+**现象**：WiFi 抖动 + VPN 隧道没跟上，App 显示离线 ~20 分钟；系统网络其实早就恢复
+（shell 里 curl 正常），但原生服务的重连一直没发生。
+
+**根因**：静默看门狗和网络恢复回调都用 `socket.close(1000, reason)` 拆连接——
+这是礼貌挥手，要等对端回 close 帧。黑洞连接上对端永远收不到，`onClosed`/`onFailure`
+都不来，`link.socket` 引用不清，兜底线程（只重连 `socket == null` 的房间）和
+`scheduleReconnect`（只在 onFailure/onClosed 里调）双双跳过它。最后靠 ping 写满
+内核缓冲触发写失败才偶然复活。
+
+**修法**：拆已判定死亡的连接一律 `socket.cancel()`（立即触发 onFailure → 清引用 →
+重连），`close()` 只留给「正常说再见」的路径（停服务、换身份）。网络 `onAvailable`
+时顺带把所有房间的 `attempt` 清零——旧网络上攒的指数退避不该拖住新网络的重连。
+`UpstreamForegroundService` 和 `RelayForegroundService` 是同款缺陷，一起修了。
+
+**验证**：WiFi 断电 30 秒再恢复，重连耗时从事故的 ~20 分钟降到恢复后 17 秒；
+看门狗日志和 `socket failure: Socket closed` 终于成对出现。

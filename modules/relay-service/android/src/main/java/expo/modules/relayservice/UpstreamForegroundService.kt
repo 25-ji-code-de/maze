@@ -192,8 +192,11 @@ class UpstreamForegroundService : Service() {
 
   /**
    * 静默看门狗：socket 还在但太久没收到帧（WAN 断、路由黑洞），协议层 ping 探测不到，
-   * 必须应用层主动拆。拆走 onClosed 的正常路径（清 socket、scheduleReconnect），
-   * 不动 gen——回调要凭原 gen 认出这是自己那条连接。
+   * 必须应用层主动拆。必须用 cancel() 而不是 close()：close 是礼貌挥手，等对端回 close 帧，
+   * 黑洞连接上等不到，onClosed/onFailure 永远不会来，socket 引用卡住不清，
+   * 兜底线程和 scheduleReconnect 都跳过它——真机上曾因此离线 20 分钟（2026-11-09）。
+   * cancel() 立刻触发 onFailure（清 socket、scheduleReconnect），不动 gen——
+   * 回调要凭原 gen 认出这是自己那条连接。
    */
   private val silenceWatchdog = object : Runnable {
     override fun run() {
@@ -204,7 +207,7 @@ class UpstreamForegroundService : Service() {
         if (link.connecting) continue
         if (now - link.lastFrameAt > SILENCE_LIMIT_MS) {
           Log.w(TAG, "[${link.room}] 静默 ${now - link.lastFrameAt}ms，看门狗拆连接")
-          socket.close(1000, "silence watchdog")
+          socket.cancel()
         }
       }
       handler.postDelayed(this, WATCHDOG_MS)
@@ -221,8 +224,11 @@ class UpstreamForegroundService : Service() {
     override fun onAvailable(network: android.net.Network) {
       if (stopped) return
       Log.i(TAG, "network available, 催一次重连")
+      // 新网络 = 退避重新计时：上一段网络里攒下的 attempt 不该让这次重连等 30 秒
+      for (link in links.values) link.attempt = 0
       handler.post(sweep)
-      // 网络刚恢复：还挂在旧网络上的僵尸连接（静默超时）立刻拆，别等看门狗的下一个 tick
+      // 网络刚恢复：还挂在旧网络上的僵尸连接（静默超时）立刻拆，别等看门狗的下一个 tick。
+      // 同样用 cancel()：对端收不到 close 帧时 close() 的回调永远不来（见 silenceWatchdog）
       handler.post {
         if (stopped) return@post
         val now = System.currentTimeMillis()
@@ -230,7 +236,7 @@ class UpstreamForegroundService : Service() {
           val socket = link.socket ?: continue
           if (now - link.lastFrameAt > SILENCE_LIMIT_MS) {
             Log.w(TAG, "[${link.room}] 网络已恢复但连接静默超时，立即重连")
-            socket.close(1000, "network restored, link silent")
+            socket.cancel()
           }
         }
       }

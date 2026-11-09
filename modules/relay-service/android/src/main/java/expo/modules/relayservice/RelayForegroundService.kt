@@ -122,17 +122,17 @@ class RelayForegroundService : Service() {
 
   /**
    * 静默看门狗：WAN 断而 Wi-Fi 还在时 ping 不会报错，只能应用层兜底。
-   * close 走 onClosed → scheduleReconnect 的正常路径，不动 gen。
+   * 必须用 cancel() 而不是 close()：close 是礼貌挥手，黑洞连接上等不到对端的 close 帧，
+   * onClosed/onFailure 永远不会来，socket 卡住不重连（真机离线 20 分钟，2026-11-09）。
+   * cancel() 立即触发 onFailure → scheduleReconnect，不动 gen。
    */
   private val silenceWatchdog = object : Runnable {
     override fun run() {
       if (stopped) return
       val socket = socket ?: return
-      // close() 对已关闭的 socket 返回 false：重连窗口内不会每 25s 刷一条日志
-      if (System.currentTimeMillis() - lastFrameAt > SILENCE_LIMIT_MS &&
-        socket.close(1000, "silence watchdog")
-      ) {
+      if (System.currentTimeMillis() - lastFrameAt > SILENCE_LIMIT_MS) {
         Log.w(TAG, "静默超过 ${SILENCE_LIMIT_MS}ms，看门狗拆连接")
+        socket.cancel()
       }
       handler.postDelayed(this, WATCHDOG_MS)
     }
@@ -149,10 +149,13 @@ class RelayForegroundService : Service() {
       if (stopped) return
       handler.post {
         if (stopped) return@post
+        // 新网络 = 退避重新计时：旧网络里攒下的 attempt 不该拖住这次重连
+        attempt = 0
         val socket = socket ?: return@post
         if (System.currentTimeMillis() - lastFrameAt > SILENCE_LIMIT_MS) {
           Log.w(TAG, "网络已恢复但连接静默超时，立即重连")
-          socket.close(1000, "network restored, link silent")
+          // cancel() 而非 close()：黑洞连接上 close 的回调永远不来（见 silenceWatchdog）
+          socket.cancel()
         }
       }
     }
