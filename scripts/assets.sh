@@ -9,7 +9,7 @@
 #   ./scripts/assets.sh                       # 从 ../nightcord/icons 取
 #   NIGHTCORD_ICONS=/path/to/icons ./scripts/assets.sh
 #
-# 上游 Mark 的几何（nightsord-mark.svg 的整数网格）：外圆 R16、内圆 r12 内切，
+# 上游 Mark 的几何（nightcord-mark.svg 的整数网格）：外圆 R16、内圆 r12 内切，
 # 两只眼睛 r2 —— 本脚本只做缩放与居中，不重画任何一笔。
 
 set -euo pipefail
@@ -37,18 +37,20 @@ cp "$SRC/nightcord-mark.svg" "$SRC/nightcord-logotype.svg" "$SRC/nightcord-wordm
 # --- 应用图标：沿用官方圆盘稿，只上采样，不重新设计 ---
 magick "$SRC/icon-512.png" -filter Lanczos -resize 1024x1024 "$OUT/icon.png"
 
-# --- 把 mark 缩到画布的 pct%，居中放回透明底 ---
-# $1 = 输出路径, $2 = 百分比
+# --- 按比例渲染完整 SVG（保留 viewBox 自带留白），居中放回透明底 ---
+# $1 = 输出路径, $2/$3 = 缩放比例（分母默认 100）
 compose_mark() {
-  local out="$1" pct="$2" px
-  px=$((1024 * pct / 100))
+  local out="$1" numerator="$2" denominator="${3:-100}" px
+  px=$(((1024 * numerator + denominator / 2) / denominator))
   rsvg-convert -w "$px" -h "$px" "$BRAND/nightcord-mark.svg" -o "$TMP/mark.png"
   magick "$TMP/mark.png" -background none -gravity center -extent 1024x1024 "$out"
 }
 
-# 自适应图标：mark 缩到画布的 88%，实际墨迹约 59%（mark 自身在 48 viewBox 里只占 32），
-# 正好落在 Android 自适应图标的 66dp 安全区里，系统怎么裁都不切到笔划
-compose_mark "$OUT/adaptive-icon.png" 88
+# Android 前景层是 108dp，常规遮罩显示中央 72dp；外围用于裁切和动效。
+# 把完整的 48×48 viewBox 映射到这 72dp，保留 SVG 自带的边距：
+# 墨迹直径 = 32/48 × 72 = 48dp，约占可见图标的 2/3。
+# 旧的 88% 虽在 66dp 安全区内，显示时墨迹仍占约 88%，边距过小。
+compose_mark "$OUT/adaptive-icon.png" 72 108
 # Android 13 主题图标：同一张 alpha 蒙版，系统自己上色
 cp "$OUT/adaptive-icon.png" "$OUT/monochrome-icon.png"
 

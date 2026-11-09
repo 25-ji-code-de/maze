@@ -7,6 +7,7 @@
 import { useState } from 'react';
 import {
   FlatList,
+  KeyboardAvoidingView,
   Pressable,
   StyleSheet,
   Text,
@@ -66,7 +67,8 @@ export function RoomListScreen({
     .join(' · ');
 
   return (
-    <View style={styles.root}>
+    // 与会话页一致：edge-to-edge 下键盘会覆盖窗口，需要主动为底部输入栏留出空间。
+    <KeyboardAvoidingView style={styles.root} behavior="padding">
       <View style={styles.header}>
         <View>
           <BrandLogotype width={96} color={rgb(color.fg)} />
@@ -117,7 +119,7 @@ export function RoomListScreen({
         </Pressable>
       </View>
       {error ? <Text style={styles.error}>{error}</Text> : null}
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
