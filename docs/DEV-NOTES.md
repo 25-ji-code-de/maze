@@ -7,12 +7,25 @@
 环境已在本机配好：**JDK 17**（`/usr/lib/jvm/java-17-openjdk`）、**Android SDK**（`~/Android/Sdk`，platform 34/36.1/37.0）、**NDK 27.1.12297006**、**Gradle 9.4.1**。
 
 ```bash
-./scripts/android.sh          # = npx expo run:android（Metro + 安装 + 启动）
+./scripts/android.sh          # 同步原生配置 + Metro + 安装 + 启动
 ./scripts/android.sh build    # 只打 debug APK（android/app/build/outputs/apk/debug/）
 ./scripts/android.sh install  # 只安装到已连接设备
 ```
 
 脚本会固定 `JAVA_HOME`/`ANDROID_HOME`——本机默认 JDK 是 27，Gradle 会直接拒绝运行。
+
+`scripts/android.sh` 的所有入口和 `npm run android` 都会先执行
+`expo prebuild --platform android --no-install --no-clean`，把 `app.json` 和图标同步到现有原生工程。
+Expo 58 的 prebuild 默认会清理原生工程；显式 `--no-clean` 保留 Gradle / C++ 增量构建缓存，
+不会主动触发 clean；是否重新编译仍由 Gradle / CMake 根据输入变化判断。
+`android/` 被 Git 忽略；只拉取图标修复再直接跑 Gradle，会继续使用上一次生成的旧资源，
+`gradle clean` 也不会从 `assets/` 重新生成它们。直接调用 Gradle 前需要手动执行同一条 prebuild 命令。
+图标属于 APK 内的原生资源，更新后要重新打包并覆盖安装；重启 Metro 或刷新 JS 不会更新图标。
+
+依据：[Expo CLI 的原生构建说明](https://docs.expo.dev/more/expo-cli/#compiling)确认原生目录存在时
+`run:android` 不会自动再次 prebuild。官网 [CNG 文档](https://docs.expo.dev/workflow/continuous-native-generation/#clean)
+对 clean 的默认值仍描述为显式启用；本项目安装的 CLI 帮助提供 `--no-clean`，源码以
+`clean: !args['--no-clean']` 设置默认值，因此这里显式传参，避免依赖默认行为。
 
 **首次构建实测**：7 分钟；磁盘占用 NDK 2.0G + `~/.gradle` 4.1G + 构建产物 1.4G。
 

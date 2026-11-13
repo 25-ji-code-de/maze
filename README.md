@@ -111,9 +111,12 @@ test/*.test.ts             15 个单测（分词器含与网页端逐 token 差�
 ## 构建
 
 ```bash
-./scripts/android.sh          # = npx expo run:android（Metro + 安装 + 启动）
+./scripts/android.sh          # 同步原生配置 + Metro + 安装 + 启动
 ./scripts/android.sh build    # 只打 debug APK
 ```
+
+脚本和 `npm run android` 会先同步 `app.json` 与图标，并保留现有原生构建缓存。
+更新图标后需要重新打包、覆盖安装。
 
 需要 JDK 17 + Android SDK + NDK。本机环境细节、构建耗时、ABI 选择，以及
 「GitHub 不可达 / Maven 时通时断」这类网络环境下的坑，见 [docs/DEV-NOTES.md](docs/DEV-NOTES.md)。

@@ -6,7 +6,7 @@
   "license": "AGPL-3.0-only",
   "scripts": {
     "start": "expo start",
-    "android": "expo run:android",
+    "android": "expo prebuild --platform android --no-install --no-clean && expo run:android",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
