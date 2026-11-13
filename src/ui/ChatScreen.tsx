@@ -33,6 +33,7 @@ import { AI_PERSONAS } from '../sekai/personas';
 import { type StickerIndex, isLoaded, loadStickerIndex, peekIndex } from '../sekai/stickers';
 import { setViewingRoom } from '../notify';
 import { chatStore, type Status } from '../store';
+import { VoiceBar, VoiceProvider, VoiceToggle } from './VoicePanel';
 import { color, radius, rgb, space, text, weight } from './theme';
 
 const STATUS_TEXT: Record<Status, string> = {
@@ -255,36 +256,42 @@ export function ChatScreen({
     .join(' · ');
 
   return (
-    <KeyboardAvoidingView
-      style={styles.root}
-      // 项目开了 edgeToEdge，adjustResize 不再改变窗口高度，键盘会直接盖住输入栏。
-      // KeyboardAvoidingView 按键盘与自身底边算重叠高度，所以两个平台都交给它。
-      behavior="padding"
-    >
-      <View style={styles.header}>
-        <View style={styles.headerLeft}>
-          <Pressable onPress={onBack} hitSlop={12}>
-            <Text style={styles.back}>‹ 房间</Text>
-          </Pressable>
-          <Text style={styles.room}># {room}</Text>
-          {/* 一行只放一件事：连上了就显示有几个人（可点开名单），没连上就说明为什么没连上。
-              两行并排会挤在一起，也没必要——「在线」和「3 人在线」本来就是同一件事的两种说法。 */}
-          {state.status === 'online' ? (
-            <Pressable
-              onPress={() => {
-                // 先向原生层要一次：后台漏掉的 presence 帧只能在这里补齐
-                chatClient.refreshMembers(room);
-                setMembersOpen(true);
-              }}
-              hitSlop={8}
-            >
-              <Text style={styles.memberCount}>{state.members.length} 人在线</Text>
+    <VoiceProvider room={room} enabled={settings.mode === 'direct'}>
+      <KeyboardAvoidingView
+        style={styles.root}
+        // 项目开了 edgeToEdge，adjustResize 不再改变窗口高度，键盘会直接盖住输入栏。
+        // KeyboardAvoidingView 按键盘与自身底边算重叠高度，所以两个平台都交给它。
+        behavior="padding"
+      >
+        <View style={styles.header}>
+          <View style={styles.headerLeft}>
+            <Pressable onPress={onBack} hitSlop={12}>
+              <Text style={styles.back}>‹ 房间</Text>
             </Pressable>
-          ) : (
-            <Text style={styles.status}>{statusLine}</Text>
-          )}
+            <Text style={styles.room}># {room}</Text>
+            {/* 一行只放一件事：连上了就显示有几个人（可点开名单），没连上就说明为什么没连上。
+                两行并排会挤在一起，也没必要——「在线」和「3 人在线」本来就是同一件事的两种说法。 */}
+            {state.status === 'online' ? (
+              <Pressable
+                onPress={() => {
+                  // 先向原生层要一次：后台漏掉的 presence 帧只能在这里补齐
+                  chatClient.refreshMembers(room);
+                  setMembersOpen(true);
+                }}
+                hitSlop={8}
+              >
+                <Text style={styles.memberCount}>{state.members.length} 人在线</Text>
+              </Pressable>
+            ) : (
+              <Text style={styles.status}>{statusLine}</Text>
+            )}
+          </View>
+          {/* 语音入口：Discord 式紧凑 pill，房间不支持语音时不渲染（VoiceToggle 自己判断） */}
+          <VoiceToggle />
         </View>
-      </View>
+
+        {/* 语音面板挂在顶栏下方：有人在语音时自己展开，已加入时变通话控制条 */}
+        <VoiceBar />
 
       <FlatList
         ref={listRef}
@@ -292,7 +299,7 @@ export function ChatScreen({
         data={reversed}
         keyExtractor={(item) => `${item.source}|${item.room}|${item.seq}`}
         contentContainerStyle={styles.list}
-        renderItem={({ item }) => {
+        renderItem={({ item, index }) => {
           // 自己发的（包括自己 @everyone）不标 @你——那是叫别人的
           const mine = !item.self && isMentioned(item.body, state.identity, state.identityId);
           // AI 代发：正文带 `[人设名]` 时，作者显示人设、后面挂「由 X 转发」，
@@ -300,6 +307,14 @@ export function ChatScreen({
           const persona = parsePersonaMessage(item.body);
           const author = persona ? persona.persona : item.sender || '未知';
           const body = persona ? persona.text : item.body;
+          // 相邻同作者的消息折叠：名字只出现在组头，时戳挂在每条正文的行尾
+          // （Discord cozy 的布局变体；比对的 author 要带人设，否则同一人发的
+          // 人设消息和本人消息会被错误地折进一组）
+          const prev = reversed[index + 1];
+          const prevAuthor = prev
+            ? (parsePersonaMessage(prev.body)?.persona ?? (prev.sender || '未知'))
+            : null;
+          const showHeader = prevAuthor === null || prev.sender !== item.sender || prevAuthor !== author;
           return (
             <Pressable
               // 长按一条消息就当作「回复这条」：比在每行塞一个按钮干净
@@ -313,20 +328,28 @@ export function ChatScreen({
                 flashTs === item.ts && styles.rowFlash,
               ]}
             >
-              <View style={styles.senderRow}>
-                <Text style={[styles.sender, item.self && styles.self]}>{author}</Text>
-                {persona ? (
-                  <Text style={styles.forwardTag}>{forwardBadge(item.sender || '未知')}</Text>
-                ) : null}
-                {mine ? <Text style={styles.mentionTag}>@你</Text> : null}
+              {showHeader ? (
+                <View style={styles.senderRow}>
+                  <Text style={[styles.sender, item.self && styles.self]}>{author}</Text>
+                  {persona ? (
+                    <Text style={styles.forwardTag}>{forwardBadge(item.sender || '未知')}</Text>
+                  ) : null}
+                  {mine ? <Text style={styles.mentionTag}>@你</Text> : null}
+                </View>
+              ) : null}
+              <View style={styles.bodyRow}>
+                {/* SekaiBody 的根 View 不吃 style（只传给内部 Text），
+                    要占满行宽把时戳顶到右缘得自己包一层 */}
+                <View style={styles.bodyFill}>
+                  <SekaiBody
+                    body={body}
+                    style={styles.body}
+                    onJumpTo={jumpTo}
+                    lookup={(ts) => byTs.get(ts)}
+                  />
+                </View>
                 <Text style={styles.time}>{formatMessageTime(item.ts)}</Text>
               </View>
-              <SekaiBody
-                body={body}
-                style={styles.body}
-                onJumpTo={jumpTo}
-                lookup={(ts) => byTs.get(ts)}
-              />
             </Pressable>
           );
         }}
@@ -493,7 +516,8 @@ export function ChatScreen({
           }}
         />
       ) : null}
-    </KeyboardAvoidingView>
+      </KeyboardAvoidingView>
+    </VoiceProvider>
   );
 }
 
@@ -522,11 +546,13 @@ const styles = StyleSheet.create({
     paddingLeft: 4,
   },
   senderRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  bodyRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  bodyFill: { flex: 1 },
   memberCount: { color: rgb(color.accent), fontSize: text.meta, marginTop: 2 },
   forwardTag: { flexShrink: 1, color: rgb(color.fgSubtle), fontSize: 11 },
-  // 时间靠右，与上游「作者 · 转发 · 时间」的顺序一致
+  // 时戳挂在正文行尾（折叠布局里不再跟名字挤一行）；顶对齐让多行正文也贴着首行
   time: {
-    marginLeft: 'auto',
+    paddingTop: 3,
     color: rgb(color.fgSubtle),
     fontSize: 11,
     fontVariant: ['tabular-nums'],
@@ -534,7 +560,7 @@ const styles = StyleSheet.create({
   mentionTag: { color: rgb(color.warning), fontSize: 11, fontWeight: '700' },
   sender: { color: rgb(color.fgMuted), fontSize: 12 },
   self: { color: rgb(color.accent) },
-  body: { color: rgb(color.fg), fontSize: 15, lineHeight: 21 },
+  body: { flex: 1, color: rgb(color.fg), fontSize: 15, lineHeight: 21 },
   pending: { color: rgb(color.fgMuted), fontSize: 12, paddingHorizontal: 16, paddingBottom: 4 },
   replyBar: {
     flexDirection: 'row',

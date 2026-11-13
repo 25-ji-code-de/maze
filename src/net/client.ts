@@ -15,6 +15,8 @@ import { AppState } from 'react-native';
 import type { Settings } from '../config';
 import * as nativeRelay from '../../modules/relay-service';
 import { type WireUser, applyPresence } from '../sekai/presence';
+import { VoiceSession } from '../voice/session';
+import { createPeerFactory, mediaDevices, playbackFactory } from '../voice/adapter';
 import { relayClient } from './relay-ws';
 import { upstreamClient } from './upstream-ws';
 
@@ -86,6 +88,17 @@ class ClientRouter implements ChatClient {
 }
 
 export const chatClient = new ClientRouter();
+
+/**
+ * 语音频道（仅 direct 模式可用；relay/Shadow 没有 VoiceRoom API）。
+ * UI 层用 voiceSession.attach(room) 拿管理器驱动 join/microphone/leave。
+ * bridge = upstreamClient：ticket 借文字聊天 socket，voice:state 快照也走它。
+ */
+export const voiceSession = new VoiceSession(upstreamClient, {
+  peerFactory: createPeerFactory(),
+  mediaDevices,
+  playbackFactory,
+});
 
 /**
  * 需要重连，但**不一定现在**。
