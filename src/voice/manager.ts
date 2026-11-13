@@ -135,6 +135,8 @@ export class VoiceManager {
   private identity: string | null = null;
   private generation = 0;
   private micGeneration = 0;
+  /** handleError 置位；renew/heartbeat 成功后撤掉——否则瞬态错误会把 pill 永久卡在「需要操作」 */
+  private stickyError = false;
 
   private publisher: PeerConnectionLike | null = null;
   private publisherAttempt: PublisherAttempt | null = null;
@@ -252,6 +254,7 @@ export class VoiceManager {
 
   async join(): Promise<void> {
     if (this.state.busy || this.membership) return;
+    if (__DEV__) console.log('[voice] join 开始', this.deps.room);
     if (this.state.loginRequired && !this.deps.authenticated) {
       this.state.message = '请先使用 SEKAI Pass 登录，再加入语音。';
       this.emit();
@@ -288,6 +291,7 @@ export class VoiceManager {
       this.membership = { ...credential, ...joined };
       this.state.joined = true;
       this.state.message = '已加入 · 麦克风已关闭';
+      if (__DEV__) console.log('[voice] join 成功', this.deps.room, 'memberId', joined.memberId);
       this.appliedRevision = -1;
       this.receiverSignature = '';
       this.receiverFailures = 0;
@@ -310,6 +314,7 @@ export class VoiceManager {
   async renew(): Promise<void> {
     const membership = this.membership;
     if (!membership || this.identity !== this.deps.identity) return;
+    if (__DEV__) console.log('[voice] renew 开始', this.deps.room);
     try {
       const ticket = await this.ticket();
       if (this.membership !== membership) return;
@@ -320,9 +325,15 @@ export class VoiceManager {
       };
       if (this.membership === membership) {
         Object.assign(membership, { authUntil: value.authUntil, expiresAt: value.expiresAt });
+        if (__DEV__) console.log('[voice] renew 成功', this.deps.room, 'authUntil', value.authUntil);
+        this.restoreNormalMessage();
         this.applySnapshot(value.snapshot);
       }
     } catch (error) {
+      if (__DEV__) console.log('[voice] renew 失败', this.deps.room, String(error));
+      // rate_limited（并发续约撞 ticket 限流）和 chat_unavailable（换 socket 窗口）
+      // 都是瞬态：心跳和下一轮 session 帧会自愈，报 handleError 只会把 pill 打成「需要操作」
+      if (error instanceof VoiceError && ['rate_limited', 'chat_unavailable'].includes(error.code)) return;
       if (this.membership === membership) this.handleError(error);
     }
   }
@@ -338,8 +349,11 @@ export class VoiceManager {
       };
       if (this.membership !== membership) return;
       Object.assign(membership, { authUntil: value.authUntil, expiresAt: value.expiresAt });
+      if (__DEV__) console.log('[voice] heartbeat ok', this.deps.room, 'expiresAt', value.expiresAt);
+      this.restoreNormalMessage();
       this.applySnapshot(value.snapshot);
     } catch (error) {
+      if (__DEV__) console.log('[voice] heartbeat 失败', this.deps.room, String(error));
       if (this.membership !== membership) return;
       if (
         error instanceof VoiceError &&
@@ -351,6 +365,7 @@ export class VoiceManager {
         await this.leave();
       } else {
         this.state.message = '网络暂时中断，正在恢复语音连接…';
+        this.stickyError = true;
         this.emit();
       }
     }
@@ -370,6 +385,8 @@ export class VoiceManager {
     this.appliedRevision = snapshot.revision;
     this.state.members = snapshot.members as VoiceMember[];
     if (!snapshot.members.some((member) => member.memberId === this.membership!.memberId)) {
+      // 服务端把自己移除了（过期/配额退役/被顶号）——本地跟着退
+      if (__DEV__) console.log('[voice] 快照里没有自己，自动 leave', this.deps.room, 'rev', snapshot.revision);
       void this.leave();
       return;
     }
@@ -765,6 +782,7 @@ export class VoiceManager {
     this.closeReceiver();
     this.iceConfig = null;
     this.volumes.clear();
+    this.stickyError = false;
     this.state = {
       ...this.state,
       joined: false,
@@ -788,6 +806,7 @@ export class VoiceManager {
 
   private handleError(error: unknown): void {
     const code = error instanceof VoiceError ? error.code : error instanceof Error ? error.name : '';
+    if (__DEV__) console.log('[voice] handleError', this.deps.room, code, String(error));
     const messages: Record<string, string> = {
       login_required: '请先使用 SEKAI Pass 登录。',
       voice_disabled: '此房间的语音尚未开放。',
@@ -802,6 +821,16 @@ export class VoiceManager {
       cleanup_pending: '正在关闭旧连接，请稍后恢复连接。',
     };
     this.state.message = messages[code] || '语音连接未完成，请检查网络后重试。';
+    // 只有瞬态错误允许被后续的 renew/heartbeat 成功撤掉；登录/房间/麦克风类错误要一直挂着等人处理
+    this.stickyError = code === 'rate_limited' || code === 'chat_unavailable';
+    this.emit();
+  }
+
+  /** 瞬态错误撤掉：renew/heartbeat 成功说明链路健康，旧错误不该把 pill 永久卡在「需要操作」。 */
+  private restoreNormalMessage(): void {
+    if (!this.stickyError || !this.state.joined) return;
+    this.stickyError = false;
+    this.state.message = this.state.microphone ? '麦克风已开启' : '已加入 · 麦克风已关闭';
     this.emit();
   }
 

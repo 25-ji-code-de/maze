@@ -59,3 +59,30 @@ RN autolinking 把包名缓存在 `android/build/generated/autolinking/autolinki
 
 **验证**：WiFi 断电 30 秒再恢复，重连耗时从事故的 ~20 分钟降到恢复后 17 秒；
 看门狗日志和 `socket failure: Socket closed` 终于成对出现。
+
+## 语音每 5 分钟掉线 + 在线名单只增不减（2026-11-10 修复）
+
+**现象**：加入语音后每隔几分钟无声掉线，重加入可能卡「需要操作」
+（`voice:ticket` 回 `login_required`）；在线名单里离开的人不消失。
+
+**根因**（两条都是「协议有生命周期、客户端没接」）：
+
+1. **auth lease 只有 5 分钟**（backend `identity.ts` AUTH_LEASE_MS）。服务端
+   `heartbeat` 只续 `expiresAt`，不续 `authUntil`；`authUntil` 只能凭新 ticket
+   `renew` 续。上游 web 靠 `session:updated` → `renew()` 续命；移动端
+   `manager.renew()` 零调用点，原生层也只有 `auth_required` 挨打后的被动换证——
+   而语音掉线（membership 过期）和 ticket 拒签（session 过期）都不触发
+   `auth_required`。每 5 分钟 lease 一到，membership 作废 → 掉语音。
+2. 在线名单靠 `joined/quit` 增量维护，但**新 socket 建立时本地名单不清空**。
+   服务端只在连接建立时重放全量名单；断开期间离开的人客户端永远收不到 quit，
+   重连后旧条目和新重放叠在一起 → 只增不减。
+
+**修法**：
+
+1. 原生服务加 `leaseRenewer`：每 60 秒扫一遍，`authExpiresAt`（从 ready/session
+   帧记录）剩余 <2 分钟的连接在同一条 socket 上发 `{type:'auth', accessToken}` 换证。
+2. JS 侧 `UpstreamClient.onSessionUpdated()`：收到换证成功的 session 帧
+   （`authExpiresAt > 0`）→ `VoiceSession` 里 `manager.renew()` 续约语音
+   membership（renew 内部自校验 membership 和身份）。
+3. 在线名单：JS `onopen` / 原生 `onOpen` 时清空该房间的 roster，
+   服务端的 joined 重放随即重建一份全量名单。

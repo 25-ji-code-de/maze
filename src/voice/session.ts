@@ -12,8 +12,10 @@
  *   1. 用当前 session 身份装配 deps（identity/authenticated 决定 join 门槛）
  *   2. 把文字聊天 socket 的 voice:state 快照喂给 applySnapshot
  *   3. 盯着 chatStore 的 identityId：换身份 = 旧 membership 作废，直接 leave
- *      （浏览器版对齐：同身份走 renew，不同身份 leave；Maze 的 renew 由
- *      SEKAI Pass 刷新流程显式调 manager.renew()）
+ *      （浏览器版对齐：同身份走 renew，不同身份 leave）
+ *   4. 聊天层换证（onSessionUpdated，SEKAI Pass token 轮换的同 socket 重认证）→ renew：
+ *      membership 的 authUntil 只跟随 join/renew 时签的 lease（5 分钟），
+ *      heartbeat 不续它，没人 renew 就会周期性掉线
  *
  * UI 层（语音面板）拿 attach(room) 返回的 manager 驱动 join/microphone/leave，
  * 用 manager.subscribe() 渲染状态；本类不 import 任何 UI。
@@ -32,6 +34,12 @@ export type VoiceBridge = {
   currentProfile(): { id: string; authenticated: boolean } | null;
   requestVoiceTicket(room: string): Promise<string>;
   setVoiceStateHandler(handler: ((snapshot: unknown) => void) | null): void;
+  /**
+   * 订阅「聊天 session 换证成功」（同一条 socket 上换 token 后服务端回的新 session 帧）。
+   * 语音 membership 的 authUntil 跟着 SEKAI Pass lease（5 分钟）走，不换证就到期掉线；
+   * 收到通知时 renew（同身份才真的续约，renew 内部自校验）。
+   */
+  onSessionUpdated(listener: () => void): () => void;
 };
 
 /** WebRTC 平台件（adapter.ts 的真身或测试替身）。不在此 import adapter——
@@ -47,11 +55,26 @@ export class VoiceSession {
   private boundBase = '';
   private joinedIdentity: string | null = null;
   private readonly unsubscribeStore: () => void;
+  private readonly unsubscribeSession: () => void;
+  /** 单飞：两个房间的探测帧会同毫秒带回两个 session 帧，并发 renew 会撞 ticket 1 秒限流 */
+  private renewing = false;
 
   constructor(bridge: VoiceBridge, platform: VoicePlatform) {
     this.bridge = bridge;
     this.platform = platform;
     this.unsubscribeStore = chatStore.subscribe(() => this.onIdentityChange());
+    // 聊天层换证（SEKAI Pass token 轮换）→ 续约语音 membership。
+    // renew 内部自校验：没加入、或身份和加入时不一致就直接返回，不会误续约。
+    this.unsubscribeSession = bridge.onSessionUpdated(() => {
+      if (this.renewing || !this.manager) return;
+      this.renewing = true;
+      void this.manager
+        .renew()
+        .catch(() => {})
+        .finally(() => {
+          this.renewing = false;
+        });
+    });
   }
 
   /** 当前房间的语音管理器；还没 attach 过返回 null。 */
@@ -113,5 +136,6 @@ export class VoiceSession {
   destroy(): void {
     this.detach();
     this.unsubscribeStore();
+    this.unsubscribeSession();
   }
 }

@@ -10,6 +10,9 @@ import { VoiceSession, type VoiceBridge } from '../src/voice/session.ts';
 import type { PeerConnectionLike, PeerEventType, SessionDescription, TransceiverLike } from '../src/voice/types.ts';
 import { chatStore } from '../src/store.ts';
 
+// RN 会预定义 __DEV__；node 测试里没有，语音管理器的诊断日志要判它
+(globalThis as { __DEV__?: boolean }).__DEV__ = false;
+
 class StubPeer implements PeerConnectionLike {
   connectionState: PeerConnectionLike['connectionState'] = 'new';
   iceGatheringState: PeerConnectionLike['iceGatheringState'] = 'complete';
@@ -51,6 +54,10 @@ function joinedValue(memberId = 'member-1') {
   };
 }
 
+function renewedValue() {
+  return { authUntil: Date.now() + 3600_000, expiresAt: Date.now() + 90_000 };
+}
+
 type BridgeOptions = {
   profile?: { id: string; authenticated: boolean } | null;
   fetchHandler?: (url: string, init: RequestInit) => { status: number; value: unknown };
@@ -60,6 +67,7 @@ function setup(options: BridgeOptions = {}) {
   const calls: { url: string; body: Record<string, unknown> }[] = [];
   const tickets: string[] = [];
   let stateHandler: ((snapshot: unknown) => void) | null = null;
+  const sessionListeners = new Set<() => void>();
   const bridge: VoiceBridge = {
     voiceBase: () => 'https://chat.example',
     webOrigin: () => 'https://nightcord.example',
@@ -70,6 +78,10 @@ function setup(options: BridgeOptions = {}) {
     },
     setVoiceStateHandler: (handler) => {
       stateHandler = handler;
+    },
+    onSessionUpdated: (listener) => {
+      sessionListeners.add(listener);
+      return () => sessionListeners.delete(listener);
     },
   };
   const fetchImpl = (async (input: unknown, init?: RequestInit) => {
@@ -83,7 +95,7 @@ function setup(options: BridgeOptions = {}) {
     fetchImpl,
     peerFactory: () => new StubPeer(),
   });
-  return { session, calls, tickets, stateHandler: () => stateHandler };
+  return { session, calls, tickets, stateHandler: () => stateHandler, fireSessionUpdated: () => sessionListeners.forEach((listener) => listener()) };
 }
 
 test('attach 装配身份并接管 voice:state；join 走 bridge 的 ticket', async () => {
@@ -133,6 +145,34 @@ test('身份变化（identityId 变化）→ 旧 membership 作废 leave', async
     assert.ok(calls.some((call) => voiceAction(call.url) === 'leave'), 'leave 应发给服务端');
   } finally {
     chatStore.set({ identityId: '' });
+    session.destroy();
+  }
+});
+
+test('聊天层换证（onSessionUpdated）→ 已加入时 renew 续约', async () => {
+  const { session, tickets, calls, fireSessionUpdated } = setup({
+    fetchHandler: (url) => {
+      const action = voiceAction(url);
+      if (action === 'join') return { status: 200, value: joinedValue() };
+      if (action === 'renew') return { status: 200, value: renewedValue() };
+      return { status: 404, value: {} };
+    },
+  });
+  try {
+    const manager = session.attach('test-room');
+    await manager.join();
+    assert.equal(manager.getState().joined, true);
+    const joins = calls.filter((call) => voiceAction(call.url) === 'join').length;
+
+    fireSessionUpdated();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    // renew = 再要一张 ticket + 一次 renew 请求；不会重复 join
+    assert.equal(tickets.length, 2, 'renew 应再申请一张 ticket');
+    assert.ok(calls.some((call) => voiceAction(call.url) === 'renew'), '应发 renew 请求');
+    assert.equal(calls.filter((call) => voiceAction(call.url) === 'join').length, joins, '不应重复 join');
+    assert.equal(manager.getState().joined, true);
+  } finally {
     session.destroy();
   }
 });

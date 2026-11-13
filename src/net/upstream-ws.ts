@@ -30,11 +30,12 @@ import {
   setReadSeq,
   type StoredMessage,
 } from '../db';
+import { AppState } from 'react-native';
 import { getViewingRoom } from '../notify';
 import { isMentioned } from '../sekai/mention.ts';
 import { chatStore } from '../store';
 import * as nativeRelay from '../../modules/relay-service';
-import { type Member, applyPresence, readPresence } from '../sekai/presence';
+import { type Member, type WireUser, applyPresence, readPresence } from '../sekai/presence';
 import { ensureGuestSession } from './guest-session';
 import { deliver } from './inbox';
 import { uuid, VoiceError } from '../voice/manager.ts';
@@ -43,6 +44,8 @@ const RECONNECT_MIN_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 /** 上游不给我们发任何应用层心跳，静默这么久就当连接已死。 */
 const SILENCE_LIMIT_MS = 75_000;
+/** 探测帧发出后等这么久没回音才认定连接死了。 */
+const PROBE_TIMEOUT_MS = 15_000;
 const WATCHDOG_MS = 25_000;
 /**
  * 待发消息交出后这么久还没被自己的回显撤掉，就当作发丢了（写进了将死的 socket），
@@ -65,6 +68,8 @@ type Link = {
   gen: number;
   attempt: number;
   lastFrameAt: number;
+  /** 静默探测的发出时刻；0 = 没有待决探测。收到任何帧即清零。 */
+  probeSentAt: number;
   guestExpiresAt: number;
   watchdog: ReturnType<typeof setInterval> | null;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
@@ -122,6 +127,14 @@ export class UpstreamClient {
   setVoiceStateHandler(handler: ((snapshot: unknown) => void) | null): void {
     this.onVoiceState = handler;
   }
+
+  /** VoiceSession 挂上来收「聊天 session 已换证」通知（同一条 socket 上换 token 成功）。 */
+  private sessionListeners = new Set<() => void>();
+
+  onSessionUpdated(listener: () => void): () => void {
+    this.sessionListeners.add(listener);
+    return () => this.sessionListeners.delete(listener);
+  }
   /**
    * 待发队列巡检：ready 不常来（连接一直保持健康时再也不来），
    * 超时发丢的条目靠这个周期扫出来补发。30s × 每条一次 listOutbox，
@@ -163,6 +176,8 @@ export class UpstreamClient {
   disconnect(): void {
     this.stopped = true;
     this.rosters.clear();
+    // sessionListeners 不清：VoiceSession 构造时注册的换证订阅是会话级的，
+    // 而 connect() 第一行就调 disconnect()——清了它 renew 永远接不上（2026-11-13 实锤）
     for (const pending of this.voiceTickets.values()) {
       clearTimeout(pending.timer);
       pending.reject(new VoiceError('chat_unavailable'));
@@ -253,6 +268,35 @@ export class UpstreamClient {
     if (room === this.settings?.room) chatStore.set({ members });
   }
 
+  /**
+   * 用原生名单覆盖所有房间的本地名单。
+   *
+   * JS 名单是纯增量的（joined 加、quit 减），两处窗口会永久漏掉 quit 留下鬼影：
+   * 断线重连期间、App 挂起期间（原生前台服务照收，JS 暂停）。原生层在每次
+   * onOpen 时清空重放、名单始终是准的，所以重连完成（state 'up'，此时重放已走完）
+   * 和回前台时都以它为准刷一遍——否则顶栏「N 人在线」只增不减（2026-11-13 实锤）。
+   */
+  private refreshRostersFromNative(): void {
+    const settings = this.settings;
+    if (!settings) return;
+    for (const room of settings.rooms) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(nativeRelay.roomMembers(room));
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(parsed)) continue;
+      let members: Member[] = [];
+      for (const item of parsed) {
+        members = applyPresence(members, { kind: 'joined', user: item as WireUser });
+      }
+      // 空数组也照收：重连后原生名单刚重建，「真的没人」和「还没连上」都以原生为准，
+      // 后者会随后续重放的 joined 帧自己长回来。
+      this.adoptRoster(room, members);
+    }
+  }
+
   async markRoomRead(room: string): Promise<void> {
     await this.markRead(room);
     chatStore.setMentions(room, 0);
@@ -338,14 +382,22 @@ export class UpstreamClient {
           return;
         }
         link.lastFrameAt = Date.now();
+        link.probeSentAt = 0;
         this.handleFrame(link, raw, true);
       }),
     );
     this.nativeSubscriptions.push(
       nativeRelay.onState((state) => {
         chatStore.set({ status: state === 'up' ? 'online' : 'offline' });
+        // 'up' 在原生重连、重放完 joined 之后才发：此刻原生名单是准的，刷掉 JS 鬼影
+        if (state === 'up') this.refreshRostersFromNative();
       }),
     );
+    // 回前台：挂起期间漏掉的 quit 帧补不回来，直接以原生名单为准
+    const appStateSub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') this.refreshRostersFromNative();
+    });
+    this.nativeSubscriptions.push(() => appStateSub.remove());
 
     chatStore.set({ status: 'connecting', detail: '' });
     if (__DEV__) console.log('[direct] 交给原生服务', this.source, settings.rooms, settings.name.trim());
@@ -369,6 +421,7 @@ export class UpstreamClient {
       gen: 0,
       attempt: 0,
       lastFrameAt: 0,
+      probeSentAt: 0,
       guestExpiresAt: 0,
       watchdog: null,
       reconnectTimer: null,
@@ -419,10 +472,15 @@ export class UpstreamClient {
 
     link.ws = ws;
     link.lastFrameAt = Date.now();
+    link.probeSentAt = 0;
 
     ws.onopen = () => {
       if (link.gen !== gen || this.stopped) return;
       link.attempt = 0;
+      // 新连接 = 服务端马上重放一份全量在线名单（joined 帧，ready 之前到）。
+      // 不先清空的话，断开期间离开的成员会永远留在名单里——只增不减。
+      this.rosters.set(link.room, []);
+      if (link.room === this.settings?.room) chatStore.set({ members: [] });
       const name = this.settings?.name.trim() ?? '';
       try {
         // 访客首帧带昵称；拿到 SEKAI Pass 之后这里换成 { accessToken }。
@@ -437,6 +495,7 @@ export class UpstreamClient {
     ws.onmessage = (event) => {
       if (link.gen !== gen) return;
       link.lastFrameAt = Date.now();
+      link.probeSentAt = 0;
       this.handleFrame(link, String(event.data));
     };
 
@@ -494,14 +553,27 @@ export class UpstreamClient {
     this.stopWatchdog(link);
     link.watchdog = setInterval(() => {
       if (link.gen !== gen || !link.ws) return;
-      if (Date.now() - link.lastFrameAt > SILENCE_LIMIT_MS) {
-        // 静默太久：不是没有心跳（上游不发应用层心跳），而是这条路已经死了
-        try {
-          link.ws.close();
-        } catch {
-          /* ignore */
+      const silence = Date.now() - link.lastFrameAt;
+      if (silence > SILENCE_LIMIT_MS) {
+        // 上游在安静房间里不推任何帧，静默 75s 是常态；直接 close 会陷入
+        // ~100s 一轮的重连循环（原生侧同款缺陷 2026-11-13 实锤）。
+        // 先发探测帧（voice:ticket 会换来回音），超时无回音才认定死了。
+        if (link.probeSentAt === 0) {
+          if (__DEV__) console.log('[direct] 静默探测', link.room, silence);
+          link.probeSentAt = Date.now();
+          try {
+            link.ws.send(JSON.stringify({ type: 'voice:ticket', requestId: uuid() }));
+          } catch {
+            /* close 回调会接手 */
+          }
+        } else if (Date.now() - link.probeSentAt > PROBE_TIMEOUT_MS) {
+          if (__DEV__) console.log('[direct] 探测无回音，重连', link.room);
+          try {
+            link.ws.close();
+          } catch {
+            /* ignore */
+          }
         }
-        return;
       }
       if (link.guestExpiresAt && Date.now() >= link.guestExpiresAt) {
         // 访客凭据过期：重开一条（会重新取会话），别在过期身份上继续发
@@ -563,6 +635,11 @@ export class UpstreamClient {
     if (frame.type === 'session') {
       if (user?.id) this.setProfile(user);
       link.guestExpiresAt = Number(frame.guestExpiresAt) || link.guestExpiresAt;
+      // 换证成功的 session 帧带新的 authExpiresAt；authExpiresAt: 0 的是同名访客多连接的
+      // 提示帧，不算换证。语音层要靠这个事件 renew membership（auth lease 只有 5 分钟）。
+      if (Number(frame.authExpiresAt) > 0) {
+        for (const listener of this.sessionListeners) listener();
+      }
       // 同一条 socket 上换 token 之后，服务端回的是新的 session 帧而不是 ready。
       // 这时候要重发之前被 auth_required 打回的那条——先清掉「已交出」记录，
       // 否则它会被当成已投递而永远留在待发队列里。

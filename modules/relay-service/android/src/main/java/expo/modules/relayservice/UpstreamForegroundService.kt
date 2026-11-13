@@ -62,6 +62,14 @@ class UpstreamForegroundService : Service() {
      */
     private const val WATCHDOG_MS = 25_000L
     private const val SILENCE_LIMIT_MS = 75_000L
+    /** 上游 SEKAI Pass auth lease 时长（backend/src/identity.ts AUTH_LEASE_MS）。 */
+    private const val AUTH_LEASE_MS = 5 * 60_000L
+    /** lease 续期巡检间隔。 */
+    private const val LEASE_RENEW_MS = 60_000L
+    /** lease 剩余不足这么多就提前换证，别卡着点到。 */
+    private const val LEASE_RENEW_MARGIN_MS = 120_000L
+    /** 探测帧发出后等这么久没回音才认定连接死了。 */
+    private const val PROBE_TIMEOUT_MS = 15_000L
 
     @Volatile var appActive: Boolean = false
     @Volatile var viewingRoom: String? = null
@@ -158,6 +166,15 @@ class UpstreamForegroundService : Service() {
     var dead = false
     /** 这条连接是否曾经 ready 过：首次的 session 帧在 ready 之前（历史回放），不能算数。 */
     var everReady = false
+    /**
+     * 服务端给的 SEKAI Pass lease 到期时刻（ready/session 帧的 authExpiresAt）。
+     * auth lease 只有 5 分钟（backend identity.ts AUTH_LEASE_MS），到期不续就什么都干不了
+     * （语音 ticket 拒签、membership 作废），leaseRenewer 周期性在同一条 socket 上换证。
+     * 0 = 非 token 会话（访客），不需要续。
+     */
+    var authExpiresAt = 0L
+    /** 静默探测的发出时刻；0 = 没有待决探测。收到任何帧即清零。 */
+    var probeSentAt = 0L
     /** 正在建连（socket 还没拿到），防止兜底线程重复连 */
     var connecting = false
     val queued = ArrayDeque<String>()
@@ -203,6 +220,11 @@ class UpstreamForegroundService : Service() {
    * 兜底线程和 scheduleReconnect 都跳过它——真机上曾因此离线 20 分钟（2026-11-09）。
    * cancel() 立刻触发 onFailure（清 socket、scheduleReconnect），不动 gen——
    * 回调要凭原 gen 认出这是自己那条连接。
+   *
+   * 但上游服务端在安静房间里**从不主动推帧**（无心跳；backend 与上游 web 均如此），
+   * 静默 75 秒是常态而非死连接。直接拆会陷入 ~100 秒一轮的重连循环
+   * （2026-11-13 真机实锤：状态栏反复上下线，还连带打断语音的配额续约）。
+   * 所以先发探测帧（能换来回音就还活着），超时无回音才认定僵尸、cancel()。
    */
   private val silenceWatchdog = object : Runnable {
     override fun run() {
@@ -211,8 +233,14 @@ class UpstreamForegroundService : Service() {
       for (link in links.values) {
         val socket = link.socket ?: continue
         if (link.connecting) continue
-        if (now - link.lastFrameAt > SILENCE_LIMIT_MS) {
-          Log.w(TAG, "[${link.room}] 静默 ${now - link.lastFrameAt}ms，看门狗拆连接")
+        val silence = now - link.lastFrameAt
+        if (silence <= SILENCE_LIMIT_MS) continue
+        if (link.probeSentAt == 0L) {
+          Log.i(TAG, "[${link.room}] 静默 ${silence}ms，发探测帧")
+          link.probeSentAt = now
+          sendProbe(link)
+        } else if (now - link.probeSentAt > PROBE_TIMEOUT_MS) {
+          Log.w(TAG, "[${link.room}] 探测 ${now - link.probeSentAt}ms 无回音，看门狗拆连接")
           socket.cancel()
         }
       }
@@ -220,9 +248,85 @@ class UpstreamForegroundService : Service() {
     }
   }
 
+  /**
+   * 探测帧 = 能换来自带回音的最便宜的一帧，顺带各取所需：
+   * token 会话发 {type:'auth'}——服务端回 session 帧，且顺手把 5 分钟 lease 续了；
+   * 访客发 voice:ticket——服务端回 login_required/ticket 帧（在设 voiceUsed 之前就返回，
+   * 无副作用）。服务端对这两类帧的回音都会走 onMessage → lastFrameAt/probeSentAt 复位。
+   */
+  private fun sendProbe(link: RoomLink) {
+    if (SekaiPass.authenticated) {
+      SekaiPass.accessToken(false) { token ->
+        handler.post {
+          if (stopped || link.socket == null || link.probeSentAt == 0L) return@post
+          if (token == null) {
+            // 换不到 token：关掉走重连，重连路径会 force 刷新
+            link.socket?.cancel()
+            return@post
+          }
+          try {
+            link.socket?.send(JSONObject().put("type", "auth").put("accessToken", token).toString())
+          } catch (e: Exception) {
+            /* 下轮看门狗接手 */
+          }
+        }
+      }
+    } else {
+      try {
+        val requestId = java.util.UUID.randomUUID().toString()
+        link.socket?.send(JSONObject().put("type", "voice:ticket").put("requestId", requestId).toString())
+      } catch (e: Exception) {
+        /* 下轮看门狗接手 */
+      }
+    }
+  }
+
   private fun armWatchdog() {
     handler.removeCallbacks(silenceWatchdog)
     handler.postDelayed(silenceWatchdog, WATCHDOG_MS)
+  }
+
+  /**
+   * auth lease 主动续期：每 60 秒扫一遍，lease 快到期（<2 分钟）的连接在同一条 socket 上
+   * 发 {type:'auth', accessToken} 换证（服务端回 session 帧，不用重连）。
+   *
+   * 不主动续的话，lease 5 分钟一到：语音 membership 跟着作废（周期性掉语音）、
+   * 语音 ticket 拒签 login_required。auth_required 的被动换证只在服务端发难时触发，
+   * 语音这两条路径都不经过它，所以必须自己盯（2026-11-10 真机实锤）。
+   */
+  private val leaseRenewer = object : Runnable {
+    override fun run() {
+      if (stopped) return
+      if (SekaiPass.authenticated) {
+        val now = System.currentTimeMillis()
+        val due = links.values.any { it.socket != null && it.authExpiresAt > 0 && it.authExpiresAt - now < LEASE_RENEW_MARGIN_MS }
+        if (due) {
+          SekaiPass.accessToken(false) { token ->
+            if (token == null) return@accessToken
+            val frame = JSONObject().put("type", "auth").put("accessToken", token).toString()
+            // accessToken 的回调在 io 线程：切回主线程再动 link 状态
+            handler.post { sendLeaseRenewal(frame) }
+          }
+        }
+      }
+      handler.postDelayed(this, LEASE_RENEW_MS)
+    }
+  }
+
+  /** 给 lease 快到期的连接发换证帧；乐观续 5 分钟，服务端 session 帧回来再校准。 */
+  private fun sendLeaseRenewal(frame: String) {
+    val now = System.currentTimeMillis()
+    for (link in links.values) {
+      if (link.socket == null || link.authExpiresAt <= 0) continue
+      if (link.authExpiresAt - now >= LEASE_RENEW_MARGIN_MS) continue
+      try {
+        link.socket?.send(frame)
+        link.authExpiresAt = System.currentTimeMillis() + AUTH_LEASE_MS
+        Log.i(TAG, "[${link.room}] auth lease 已续期")
+      } catch (e: Exception) {
+        /* socket 将死：close 回调/兜底线程会收拾 */
+      }
+    }
   }
 
   /** 换网络（WiFi ↔ 流量）时立刻催一次，别等 30 秒。 */
@@ -301,6 +405,8 @@ class UpstreamForegroundService : Service() {
         watchNetwork()
         handler.removeCallbacks(sweep)
         handler.postDelayed(sweep, SWEEP_MS)
+        handler.removeCallbacks(leaseRenewer)
+        handler.postDelayed(leaseRenewer, LEASE_RENEW_MS)
         armWatchdog()
         return START_STICKY
       }
@@ -327,6 +433,8 @@ class UpstreamForegroundService : Service() {
           watchNetwork()
           handler.removeCallbacks(sweep)
           handler.postDelayed(sweep, SWEEP_MS)
+          handler.removeCallbacks(leaseRenewer)
+          handler.postDelayed(leaseRenewer, LEASE_RENEW_MS)
           armWatchdog()
           return START_STICKY
         }
@@ -335,6 +443,8 @@ class UpstreamForegroundService : Service() {
         running = true
         openAll(links.keys.toList())
         armWatchdog()
+        handler.removeCallbacks(leaseRenewer)
+        handler.postDelayed(leaseRenewer, LEASE_RENEW_MS)
         return START_STICKY
       }
     }
@@ -346,6 +456,7 @@ class UpstreamForegroundService : Service() {
     running = false
     unwatchNetwork()
     handler.removeCallbacks(sweep)
+    handler.removeCallbacks(leaseRenewer)
     lastCookie = cookie
     handler.removeCallbacksAndMessages(null)
     links.values.forEach { link ->
@@ -480,6 +591,7 @@ class UpstreamForegroundService : Service() {
     val request = builder.build()
 
     link.lastFrameAt = System.currentTimeMillis()
+    link.probeSentAt = 0L
     val socket = okHttp().newWebSocket(request, object : WebSocketListener() {
       override fun onOpen(webSocket: WebSocket, response: Response) {
         if (myGen != link.gen) {
@@ -488,6 +600,9 @@ class UpstreamForegroundService : Service() {
         }
         link.attempt = 0
         link.connecting = false
+        // 新连接 = 服务端马上重放一份全量在线名单（joined 帧，ready 之前到）。
+        // 不先清空的话，断开期间离开的成员会永远留在名单里——只增不减。
+        rosters.remove(link.room)
         // 认证态首帧带 token；访客态才发名字。
         // isMobile：OkHttp 的 User-Agent 是通用串，服务端探不出设备形态，
         // 按上游 fa9295fe 的要求自报（连接元数据，与账号身份无关）
@@ -502,6 +617,7 @@ class UpstreamForegroundService : Service() {
       override fun onMessage(webSocket: WebSocket, text: String) {
         if (myGen != link.gen) return
         link.lastFrameAt = System.currentTimeMillis()
+        link.probeSentAt = 0L
         handleFrame(link, text)
       }
 
@@ -571,6 +687,7 @@ class UpstreamForegroundService : Service() {
     // 用它覆盖 selfId 会把别人的消息当成自己发的——既误判 self，也会吞掉通知。
     if (frame.optString("type") == "session") {
       user?.optString("id", "")?.takeIf { it.isNotEmpty() }?.let { selfId = it }
+      frame.optLong("authExpiresAt", 0L).takeIf { it > 0 }?.let { link.authExpiresAt = it }
       frame.optLong("guestExpiresAt", 0L).takeIf { it > 0 }?.let { cookieExpiresAt = it }
       // 同一条 socket 上换 token 成功后，服务端回的是新的 session 帧而不是 ready。
       // 之前 ready 过就说明这次是换证完成：恢复可用状态并把排队中的正文补发出去。
@@ -584,6 +701,7 @@ class UpstreamForegroundService : Service() {
 
     if (frame.optBoolean("ready", false)) {
       user?.optString("id", "")?.takeIf { it.isNotEmpty() }?.let { selfId = it }
+      frame.optLong("authExpiresAt", 0L).takeIf { it > 0 }?.let { link.authExpiresAt = it }
       link.ready = true
       link.everReady = true
       link.guestRecoveries = 0

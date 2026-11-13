@@ -16,6 +16,9 @@ import type {
   TransceiverLike,
 } from '../src/voice/types.ts';
 
+// RN 会预定义 __DEV__；node 测试里没有，语音管理器的诊断日志要判它
+(globalThis as { __DEV__?: boolean }).__DEV__ = false;
+
 // --- 测试替身 ---------------------------------------------------------------
 
 type RecordedCall = { action: string; body: Record<string, unknown>; auth: string | null };
