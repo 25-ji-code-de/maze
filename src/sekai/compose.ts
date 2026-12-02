@@ -242,3 +242,50 @@ export function stampToken(id: string, custom = false): string {
   const fields: TokenField[] = custom ? [{ key: 'custom', value: 'true', encode: false }] : [];
   return buildSingleLineToken('Stamp', fields, id);
 }
+
+/** `Image`（§4.2）：payload 是资源 UUID；w/h 参与排版不能裁，name 是可选标签。 */
+export function imageToken(
+  id: string,
+  opts: { w?: number; h?: number; name?: string } = {},
+): string {
+  const fields: TokenField[] = [];
+  if (opts.w && opts.w > 0 && opts.h && opts.h > 0) {
+    fields.push({ key: 'w', value: opts.w, encode: false });
+    fields.push({ key: 'h', value: opts.h, encode: false });
+  }
+  if (opts.name) fields.push({ key: 'name', value: opts.name, encode: true });
+  return buildSingleLineToken('Image', fields, id);
+}
+
+/** `Files`（§4.4）通用文件卡：type/name 可编码，size（kB）是数字不许裁半截。 */
+export function fileToken(
+  id: string,
+  opts: { type: string; name: string; sizeKb?: number },
+): string {
+  const fields: TokenField[] = [
+    { key: 'type', value: opts.type || 'application/octet-stream', encode: true },
+    { key: 'name', value: opts.name, encode: true },
+  ];
+  if (opts.sizeKb != null && opts.sizeKb > 0) {
+    fields.push({ key: 'size', value: opts.sizeKb, encode: false });
+  }
+  return buildSingleLineToken('Files', fields, id);
+}
+
+/**
+ * `Files` 音乐变体：type → duration → title 的优先级与上游
+ * ui-manager.js _generateFileMessage 一致；**不带 name**——和 title 是同一个
+ * 文件名，CJK 编两遍会把 256 字符预算直接撑爆（上游注释原话）。
+ * artist 留空：本端没有元数据提取，占位的 Unknown Artist 上游本来也会丢。
+ */
+export function musicToken(
+  id: string,
+  opts: { type: string; title: string; durationSec?: number },
+): string {
+  const fields: TokenField[] = [{ key: 'type', value: opts.type || 'audio/mpeg', encode: true }];
+  if (opts.durationSec != null && Number.isFinite(opts.durationSec) && opts.durationSec > 0) {
+    fields.push({ key: 'duration', value: Math.round(opts.durationSec), encode: false });
+  }
+  fields.push({ key: 'title', value: opts.title, encode: true });
+  return buildSingleLineToken('Files', fields, id);
+}

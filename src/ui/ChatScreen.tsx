@@ -15,11 +15,23 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
 import { MESSAGE_MAX_LENGTH, type Settings } from '../config';
 import { listMessages, type StoredMessage } from '../db';
 import { chatClient } from '../net/client';
+import { ANON_MAX_UPLOAD_BYTES, uploadFile, type UploadItem } from '../net/upload';
+import { resolveUploadSize } from '../net/upload-gateway';
 import { isMentioned } from '../sekai/mention.ts';
-import { colorHexChoices, formatToken, mentionToken, replyToken } from '../sekai/compose';
+import {
+  colorHexChoices,
+  fileToken,
+  formatToken,
+  imageToken,
+  mentionToken,
+  musicToken,
+  replyToken,
+} from '../sekai/compose';
 import { StickerKeyboard } from '../sekai/components/StickerKeyboard';
 import { MembersSheet } from './MembersSheet';
 import { MentionSuggestions, type MentionCandidate } from '../sekai/components/MentionSuggestions';
@@ -61,6 +73,8 @@ export function ChatScreen({
   const [replyTo, setReplyTo] = useState<{ ts: number; sender: string; body: string } | null>(null);
   const [error, setError] = useState('');
   const [membersOpen, setMembersOpen] = useState(false);
+  /** 上传中：显示进度条用；null = 没有在传 */
+  const [uploading, setUploading] = useState<{ name: string; percent: number } | null>(null);
   /** 贴纸索引：渲染与补全都用它，启动时拉一次 */
   const [stickers, setStickers] = useState<StickerIndex>(() => peekIndex());
   const listRef = useRef<FlatList<StoredMessage> | null>(null);
@@ -247,6 +261,87 @@ export function ChatScreen({
     requestAnimationFrame(() => listRef.current?.scrollToOffset({ offset: 0, animated: false }));
   };
 
+  /**
+   * 选文件 → 传到 SEKAI 存储 → 把 token 追加进草稿（上游语义：先占位后发送，
+   * 用户发出去之前还能看到/删掉 token）。音乐靠 MIME 自动识别：audio/* 走
+   * music token（title 取文件名），duration 等元数据留给播放器任务补。
+   */
+  const startUpload = async (kind: 'image' | 'file') => {
+    setPanel('none');
+    setError('');
+    try {
+      let item: UploadItem | null = null;
+      if (kind === 'image') {
+        const picked = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ['images'],
+          quality: 0.9,
+        });
+        const asset = picked.assets?.[0];
+        if (asset && !picked.canceled) {
+          item = {
+            uri: asset.uri,
+            name: asset.fileName || 'image.jpg',
+            type: asset.mimeType || 'image/jpeg',
+            size: asset.fileSize ?? 0,
+            kind: 'image',
+            w: asset.width,
+            h: asset.height,
+          };
+        }
+      } else {
+        const picked = await DocumentPicker.getDocumentAsync({
+          type: '*/*',
+          copyToCacheDirectory: true,
+          multiple: false,
+        });
+        const asset = picked.canceled ? null : picked.assets[0];
+        if (asset) {
+          const mime = asset.mimeType || 'application/octet-stream';
+          item = {
+            uri: asset.uri,
+            name: asset.name || 'file',
+            type: mime,
+            size: asset.size ?? 0,
+            kind: mime.startsWith('audio/') ? 'music' : 'file',
+          };
+        }
+      }
+      if (!item) return;
+      // init 的 size 必须是落盘文件的真实字节数：picker 的 fileSize 在重编码
+      // 后对不上（policy 按 size 签死范围，差 1 字节都 400）
+      const realSize = await resolveUploadSize(item.uri);
+      if (realSize > 0) item = { ...item, size: realSize };
+      if (!(item.size > 0)) {
+        setError('无法读取文件大小，取消上传');
+        return;
+      }
+      if (item.size > ANON_MAX_UPLOAD_BYTES) {
+        setError('文件超过 512 MiB，移动端暂不支持上传');
+        return;
+      }
+
+      const uploadingItem = item;
+      setUploading({ name: uploadingItem.name, percent: 0 });
+      const result = await uploadFile(uploadingItem, (percent) =>
+        setUploading({ name: uploadingItem.name, percent }),
+      );
+      const token =
+        result.kind === 'image'
+          ? imageToken(result.uuid, { w: uploadingItem.w, h: uploadingItem.h, name: uploadingItem.name })
+          : result.kind === 'music'
+            ? musicToken(result.uuid, {
+                type: result.type,
+                title: uploadingItem.name.replace(/\.[^/.]+$/, ''),
+              })
+            : fileToken(result.uuid, { type: result.type, name: result.name, sizeKb: result.sizeKb });
+      setDraft((previous) => `${previous ? `${previous} ` : ''}${token}`.slice(0, MESSAGE_MAX_LENGTH));
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setUploading(null);
+    }
+  };
+
   const statusLine = [
     STATUS_TEXT[state.status],
     state.upstream === 'down' ? '上游断开' : null,
@@ -412,6 +507,12 @@ export function ChatScreen({
               >
                 <Text style={styles.panelItemText}>贴纸</Text>
               </Pressable>
+              <Pressable style={styles.panelItem} onPress={() => void startUpload('image')}>
+                <Text style={styles.panelItemText}>图片</Text>
+              </Pressable>
+              <Pressable style={styles.panelItem} onPress={() => void startUpload('file')}>
+                <Text style={styles.panelItemText}>文件</Text>
+              </Pressable>
               <Pressable style={styles.panelBack} onPress={() => setPanel('none')}>
                 <Text style={styles.panelItemText}>关闭</Text>
               </Pressable>
@@ -442,6 +543,19 @@ export function ChatScreen({
           ) : null}
 
 
+        </View>
+      ) : null}
+
+      {/* 上传进度：对齐上游 fileUploadProgress——文件名 + 百分比 + 进度条 */}
+      {uploading ? (
+        <View style={styles.uploadRow}>
+          <Text style={styles.uploadName} numberOfLines={1}>
+            {uploading.name}
+          </Text>
+          <View style={styles.uploadTrack}>
+            <View style={[styles.uploadFill, { width: `${uploading.percent}%` }]} />
+          </View>
+          <Text style={styles.uploadPercent}>{uploading.percent}%</Text>
         </View>
       ) : null}
 
@@ -609,6 +723,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingBottom: 2,
   },
+  uploadRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingTop: 8,
+  },
+  uploadName: { flex: 1, color: rgb(color.fgMuted), fontSize: 12 },
+  uploadTrack: {
+    width: 120,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: rgb(color.divider),
+    overflow: 'hidden',
+  },
+  uploadFill: { height: 4, borderRadius: 2, backgroundColor: rgb(color.accent) },
+  uploadPercent: { color: rgb(color.fgMuted), fontSize: 12, minWidth: 34, textAlign: 'right' },
   composer: {
     flexDirection: 'row',
     alignItems: 'flex-end',

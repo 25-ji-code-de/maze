@@ -41,7 +41,13 @@
           "resizeMode": "contain"
         }
       ],
-      "expo-image"
+      "expo-image",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "允许访问相册，用于在聊天里发送图片"
+        }
+      ]
     ]
   }
 }

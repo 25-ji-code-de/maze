@@ -19,6 +19,11 @@ import { VoiceSession } from '../voice/session';
 import { createPeerFactory, mediaDevices, playbackFactory } from '../voice/adapter';
 import { relayClient } from './relay-ws';
 import { upstreamClient } from './upstream-ws';
+import { setGatewaySender } from './upload';
+import { expoGatewayUpload } from './upload-gateway';
+
+// 上传的网关通道：原生 multipart（长度正确），node 测试不经过这里
+setGatewaySender(expoGatewayUpload);
 
 export type ChatClient = {
   connect(settings: Settings): void;
