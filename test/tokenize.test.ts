@@ -19,12 +19,23 @@ import { fileURLToPath } from 'node:url';
 import { tokenize, toPlainText } from '../src/sekai/tokenize.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const originalPath = join(here, '..', '..', 'nightcord', 'sekai-renderer.js');
+const upstreamRoot = join(here, '..', '..', 'nightcord');
+const originalPath = join(upstreamRoot, 'sekai-renderer.js');
 
 let OriginalRenderer: any;
 
 before(() => {
-  const src = readFileSync(originalPath, 'utf8');
+  // 上游 fd37318 把渲染器拆成了 js/renderer/*：SekaiParser 和 V2_TYPE_SOURCE
+  // 搬进了 parser.js，按 index.html 的加载顺序拼进来才能跑。
+  // 三个文件都是 dual-mode（浏览器全局 + module.exports）；Function 体里把
+  // module/require 遮蔽掉，让 typeof 守卫走浏览器分支，各自挂 window。
+  const src = [
+    join(upstreamRoot, 'js', 'renderer', 'resources.js'),
+    join(upstreamRoot, 'js', 'renderer', 'parser.js'),
+    originalPath,
+  ]
+    .map((path) => readFileSync(path, 'utf8'))
+    .join('\n;\n');
   const shim = {
     window: {},
     document: { createElement: () => ({ style: {}, appendChild() {}, setAttribute() {} }) },
@@ -42,7 +53,7 @@ before(() => {
     'atob',
     'btoa',
     'console',
-    `${src}\nreturn window.SekaiRenderer;`,
+    'var module = undefined, require = undefined;\n' + `${src}\nreturn window.SekaiRenderer;`,
   );
   OriginalRenderer = factory(
     shim.window,

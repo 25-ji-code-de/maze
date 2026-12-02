@@ -13,7 +13,19 @@ test('引用文字提取与 nightcord 上游一致', () => {
   const context = vm.createContext({
     window: {}, TextDecoder, atob, console: { warn() {} },
   });
-  vm.runInContext(readFileSync(new URL('../../nightcord/sekai-renderer.js', import.meta.url), 'utf8'), context);
+  // 上游 fd37318 拆模块：SekaiParser/V2_TYPE_SOURCE 搬进 js/renderer/，
+  // ReplyView 搬进 js/ui/，renderReplyV2 挪到 js/renderer/cards.js 的
+  // SekaiCardRenderer（且 this 形状改为 this.renderer.lookupReply）。
+  // 按 index.html 顺序先加载依赖再加载主文件。
+  for (const file of [
+    'js/renderer/resources.js',
+    'js/renderer/parser.js',
+    'js/renderer/cards.js',
+    'sekai-renderer.js',
+    'js/ui/replies.js',
+  ]) {
+    vm.runInContext(readFileSync(new URL(`../../nightcord/${file}`, import.meta.url), 'utf8'), context);
+  }
   const OriginalUI = vm.runInContext(
     readFileSync(new URL('../../nightcord/ui-manager.js', import.meta.url), 'utf8') + '\nUIManager;',
     context,
@@ -53,8 +65,10 @@ test('引用文字提取与 nightcord 上游一致', () => {
   for (const body of corpus) {
     assert.equal(extractPlainTextForReply(body), original.extractPlainTextForReply(body), body);
     original.messageMeta = new Map([[1700000000000, { user: 'Alice', text: body }]]);
-    const expected = context.window.SekaiRenderer.prototype.renderReplyV2.call({
-      lookupReply: (ts: number) => original.lookupReplyMeta(ts),
+    // renderReplyV2 现在住在 SekaiCardRenderer 上，依赖 this.renderer.lookupReply
+    const CardRenderer = vm.runInContext('SekaiCardRenderer', context);
+    const expected = CardRenderer.prototype.renderReplyV2.call({
+      renderer: { lookupReply: (ts: number) => original.lookupReplyMeta(ts) },
       renderReply: (_ts: string, preview: string) => preview,
     }, '1700000000000');
     assert.equal(replyPreview({ sender: 'Alice', body }), expected, body);
