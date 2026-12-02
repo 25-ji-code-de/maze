@@ -90,7 +90,7 @@ async function createGuestSession(base: string, previous: GuestSession | null): 
     throw new Error(`拿不到访客会话：${String(error)}`);
   }
 
-  let payload: { id?: string; expiresAt?: number; error?: string; code?: string } = {};
+  let payload: { id?: string; expiresAt?: number; error?: string; code?: string; retryAfter?: number } = {};
   try {
     payload = (await response.json()) as typeof payload;
   } catch {
@@ -98,7 +98,16 @@ async function createGuestSession(base: string, previous: GuestSession | null): 
   }
 
   if (!response.ok) {
-    throw new Error(payload.error || `访客会话失败：HTTP ${response.status}${payload.code ? ` (${payload.code})` : ''}`);
+    const error = new Error(payload.error || `访客会话失败：HTTP ${response.status}${payload.code ? ` (${payload.code})` : ''}`) as Error & {
+      retryAfter?: number;
+    };
+    // 429 带冷却秒数（body.retryAfter 或 Retry-After 头）：调用方要拿它推迟重连
+    const retryAfter =
+      typeof payload.retryAfter === 'number' && payload.retryAfter > 0
+        ? payload.retryAfter
+        : Number(response.headers.get('retry-after'));
+    if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfter = retryAfter;
+    throw error;
   }
   if (typeof payload.id !== 'string' || !VALID_ID.test(payload.id)) {
     throw new Error('上游返回的访客身份形状不对');

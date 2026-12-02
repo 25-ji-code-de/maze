@@ -190,6 +190,25 @@ class UpstreamForegroundService : Service() {
   private var name: String = ""
   private var stopped = true
 
+  /**
+   * 服务端限流冷却闸（上游 caae885）：错误帧带 retryAfter/reconnectAfter、
+   * 429 带 Retry-After。冷却可达分钟级，远超本服务30s 退避上限——不并进来
+   * 会被反复关 1013（连接风暴撞 WS 升级 20/min 限流）。
+   * 重连调度、发送队列、静默探测都让路于它。
+   */
+  @Volatile private var retryNotBeforeMs = 0L
+
+  private fun deferReconnect(seconds: Long) {
+    if (seconds > 0) {
+      retryNotBeforeMs = maxOf(retryNotBeforeMs, System.currentTimeMillis() + minOf(seconds, 3600L) * 1000)
+      Log.i(TAG, "限流冷却 ${seconds}s，重连/发送推迟到 ${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date(retryNotBeforeMs))}")
+      // 冷却到期主动补发队列：期间入队的消息没有 ready/session 帧来触发 flush
+      handler.postDelayed({
+        for (link in links.values) if (link.ready) flushQueue(link)
+      }, seconds * 1000 + 50)
+    }
+  }
+
   @Volatile private var cookie: String = ""
   private var cookieExpiresAt = 0L
   /** 自己的 profile.id（guest:<uuid>），用来判定哪条消息是自己发的。 */
@@ -235,11 +254,12 @@ class UpstreamForegroundService : Service() {
         if (link.connecting) continue
         val silence = now - link.lastFrameAt
         if (silence <= SILENCE_LIMIT_MS) continue
-        if (link.probeSentAt == 0L) {
+        // 冷却期不发探测——「冷却中发帧」是服务端直接关连接的红线
+        if (link.probeSentAt == 0L && System.currentTimeMillis() >= retryNotBeforeMs) {
           Log.i(TAG, "[${link.room}] 静默 ${silence}ms，发探测帧")
           link.probeSentAt = now
           sendProbe(link)
-        } else if (now - link.probeSentAt > PROBE_TIMEOUT_MS) {
+        } else if (link.probeSentAt != 0L && now - link.probeSentAt > PROBE_TIMEOUT_MS) {
           Log.w(TAG, "[${link.room}] 探测 ${now - link.probeSentAt}ms 无回音，看门狗拆连接")
           socket.cancel()
         }
@@ -540,6 +560,16 @@ class UpstreamForegroundService : Service() {
             ?.substringBefore(';')
           if (!res.isSuccessful) {
             Log.w(TAG, "guest session HTTP ${res.code} $body")
+            if (res.code == 429) {
+              // 冷却秒数在 body.retryAfter 或 Retry-After 头里；先记闸再重连
+              val seconds = try {
+                JSONObject(body).optLong("retryAfter", 0L)
+              } catch (e: Exception) {
+                0L
+              }.takeIf { it > 0 }
+                ?: res.header("Retry-After")?.toLongOrNull() ?: 0L
+              deferReconnect(seconds)
+            }
           }
           if (!matched.isNullOrEmpty()) cookie = matched
           val expiresAt = try {
@@ -623,6 +653,10 @@ class UpstreamForegroundService : Service() {
 
       override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
         if (myGen != link.gen) return
+        // WS 升级被限流（429，上游 caae885 的20/min 升级限流）：按 Retry-After 推迟
+        if (response?.code == 429) {
+          deferReconnect(response.header("Retry-After")?.toLongOrNull() ?: 0L)
+        }
         Log.w(TAG, "[${link.room}] socket failure: ${t.message}")
         link.socket = null
         link.ready = false
@@ -645,8 +679,10 @@ class UpstreamForegroundService : Service() {
 
   private fun scheduleReconnect(link: RoomLink, myGen: Int) {
     if (stopped || link.dead || myGen != link.gen) return
-    val delay = minOf(30_000L, 1_000L * (1 shl minOf(link.attempt, 5)))
+    val backoff = minOf(30_000L, 1_000L * (1 shl minOf(link.attempt, 5)))
     link.attempt += 1
+    // 与上游 websocket-mgr 同款：退避和服务端冷却取大者
+    val delay = maxOf(backoff, retryNotBeforeMs - System.currentTimeMillis())
     handler.postDelayed({
       if (!stopped && myGen == link.gen && !link.dead) connect(link, link.gen)
     }, delay)
@@ -664,6 +700,14 @@ class UpstreamForegroundService : Service() {
 
     val code = frame.optString("code", "")
     if (code.isNotEmpty()) {
+      if (code == "rate_limited") {
+        // reconnectAfter 优先（关帧场景），退化 retryAfter；服务端单位是秒
+        val seconds = when {
+          frame.has("reconnectAfter") -> frame.optLong("reconnectAfter")
+          else -> frame.optLong("retryAfter")
+        }
+        deferReconnect(seconds)
+      }
       handleCode(link, code)
       return
     }
@@ -791,7 +835,8 @@ class UpstreamForegroundService : Service() {
     val body = text.trim()
     if (body.isEmpty() || body.length > MAX_BODY) return false
     val link = links[room] ?: return false
-    if (!link.ready || link.socket == null) {
+    // 冷却期与未 ready 同待遇：入队等闸放行（冷却中发帧会被服务端关连接）
+    if (!link.ready || link.socket == null || System.currentTimeMillis() < retryNotBeforeMs) {
       if (link.queued.size < 20) link.queued.addLast(body)
       return true
     }
@@ -821,6 +866,8 @@ class UpstreamForegroundService : Service() {
 
   /** ready 之前攒下的正文，按序补发（上游在 ready 之前会丢消息）。 */
   private fun flushQueue(link: RoomLink) {
+    // 冷却期不放行：消息留在队列里，闸开了由下一次 ready/session 恢复或 sendTo 补发
+    if (System.currentTimeMillis() < retryNotBeforeMs) return
     while (link.queued.isNotEmpty()) {
       if (!rawSend(link, link.queued.first())) return
       link.queued.removeFirst()

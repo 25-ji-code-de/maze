@@ -37,6 +37,7 @@ import { chatStore } from '../store';
 import * as nativeRelay from '../../modules/relay-service';
 import { type Member, type WireUser, applyPresence, readPresence } from '../sekai/presence';
 import { ensureGuestSession } from './guest-session';
+import { ReconnectGate, retryAfterFromFrame } from './rate-limit';
 import { deliver } from './inbox';
 import { uuid, VoiceError } from '../voice/manager.ts';
 
@@ -123,6 +124,12 @@ export class UpstreamClient {
   }>();
   /** VoiceSession 挂上来收 voice:state 快照；语音未启用时为 null。 */
   onVoiceState: ((snapshot: unknown) => void) | null = null;
+
+  /**
+   * 服务端限流冷却闸（caae885）：重连调度与 outbox 共用。
+   * 服务端冷却可达分钟级，远超我们的退避上限——不并进来会被反复关 1013。
+   */
+  private readonly rateGate = new ReconnectGate();
 
   setVoiceStateHandler(handler: ((snapshot: unknown) => void) | null): void {
     this.onVoiceState = handler;
@@ -244,6 +251,8 @@ export class UpstreamClient {
     const cmsgId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     await addOutbox({ cmsgId, room, body: trimmed, createdAt: Date.now() });
     await this.refreshPending(room);
+    // 冷却期只入队不投递：outbox 是事实来源，闸放行后由 sweep/ready 补发
+    if (this.rateGate.blocked) return;
 
     if (this.useNative) {
       // 离线/未 ready 就只暂存不投递：outbox 是唯一事实来源，等 ready 后由
@@ -451,6 +460,9 @@ export class UpstreamClient {
       cookie = session.cookie;
       guestExpiresAt = session.expiresAt;
     } catch (error) {
+      // 访客会话 429 带 retryAfter：冷却期内重连必然再撞，先记闸再退避
+      const retryAfter = (error as { retryAfter?: number }).retryAfter;
+      if (typeof retryAfter === 'number') this.rateGate.defer(retryAfter);
       chatStore.set({ status: 'auth_failed', detail: String(error instanceof Error ? error.message : error) });
       this.scheduleReconnect(link, gen);
       return;
@@ -541,7 +553,9 @@ export class UpstreamClient {
     if (this.stopped || link.dead || link.reconnectTimer) return;
     const base = Math.min(RECONNECT_MAX_MS, RECONNECT_MIN_MS * 2 ** link.attempt);
     link.attempt += 1;
-    const delay = Math.round(base * (0.8 + Math.random() * 0.4));
+    const jittered = Math.round(base * (0.8 + Math.random() * 0.4));
+    // 与上游 websocket-mgr 同款：退避和服务端冷却取大者
+    const delay = Math.max(jittered, this.rateGate.remaining());
     link.reconnectTimer = setTimeout(() => {
       link.reconnectTimer = null;
       if (this.stopped || link.gen !== gen) return;
@@ -558,7 +572,8 @@ export class UpstreamClient {
         // 上游在安静房间里不推任何帧，静默 75s 是常态；直接 close 会陷入
         // ~100s 一轮的重连循环（原生侧同款缺陷 2026-11-13 实锤）。
         // 先发探测帧（voice:ticket 会换来回音），超时无回音才认定死了。
-        if (link.probeSentAt === 0) {
+        // 服务端限流冷却期内不发——「冷却中发帧」是直接关连接的红线。
+        if (link.probeSentAt === 0 && !this.rateGate.blocked) {
           if (__DEV__) console.log('[direct] 静默探测', link.room, silence);
           link.probeSentAt = Date.now();
           try {
@@ -624,7 +639,7 @@ export class UpstreamClient {
 
     // 服务端的错误帧是 {error, code}，先按 code 分派
     if (typeof frame.code === 'string') {
-      this.handleCode(link, frame.code, typeof frame.error === 'string' ? frame.error : '', nativeMode);
+      this.handleCode(link, frame, nativeMode);
       return;
     }
 
@@ -682,7 +697,9 @@ export class UpstreamClient {
     if (typeof frame.error === 'string') chatStore.set({ detail: frame.error });
   }
 
-  private handleCode(link: Link, code: string, error: string, nativeMode = false): void {
+  private handleCode(link: Link, frame: Record<string, unknown>, nativeMode = false): void {
+    const code = typeof frame.code === 'string' ? frame.code : '';
+    const error = typeof frame.error === 'string' ? frame.error : '';
     if (__DEV__) console.log('[direct] 服务端 code', code, error);
     switch (code) {
       case 'guest_session_required': {
@@ -701,9 +718,15 @@ export class UpstreamClient {
         void this.reconnectWithFreshSession(link);
         return;
       }
-      case 'rate_limited':
-        chatStore.set({ detail: '发送太快，稍后再试' });
+      case 'rate_limited': {
+        // 冷却秒数进闸：重连调度和 outbox flush 都会让路（caae885）
+        const seconds = retryAfterFromFrame(frame);
+        if (seconds) this.rateGate.defer(seconds);
+        chatStore.set({
+          detail: seconds ? `发送太快，${seconds} 秒后自动放行` : '发送太快，稍后再试',
+        });
         return;
+      }
       case 'guest_unavailable':
         chatStore.set({ detail: '上游暂时拿不到访客身份，正在重试' });
         return;
@@ -782,6 +805,8 @@ export class UpstreamClient {
   private flushOutbox(room: string): void {
     const link = this.links.get(room);
     if (!link?.ready) return;
+    // 服务端限流冷却期：发了也是送死（冷却中发帧会被关连接），等闸放行
+    if (this.rateGate.blocked) return;
     // 防重入：ready 帧触发的 flush 和 30s 巡检可能同一时刻跑，
     // 两个并发流程都读过 listOutbox、都还没记 handedOff 就会重复投递（真机实锤复读）
     if (this.flushing.has(room)) return;
