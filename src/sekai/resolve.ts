@@ -35,9 +35,12 @@ export function resolveResource(payload: string, kind: ResourceKind = 'file'): s
   }
 
   const clean = trimmed.replace(/^\//, '');
-  if (UUID.test(clean)) {
+  // 上游 81ae3c5：UUID 容忍内部空白/%20（消息里换行粘连、复制带空格都会出现）。
+  // 只影响 UUID 判定和拼接；老式存储键/URL 保持原样。
+  const uuidCandidate = clean.replace(/\s|%20/g, '');
+  if (UUID.test(uuidCandidate)) {
     const folder = kind === 'image' ? 'images' : kind === 'sticker' ? 'stickers' : 'files';
-    return `${RESOURCE_BASE}/${folder}/${clean}`;
+    return `${RESOURCE_BASE}/${folder}/${uuidCandidate}`;
   }
   return `${STORAGE_BASE}/${clean}`;
 }

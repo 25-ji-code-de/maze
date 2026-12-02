@@ -230,7 +230,8 @@ export async function uploadFile(
       ? serverSize
       : Math.round((size / 1024) * 10) / 10;
     return {
-      uuid: uuid.replace(/^\//, ''),
+      // 与 resolveResource 同款容错（上游81ae3c5）：去前导斜杠 + 空白/%20
+      uuid: uuid.replace(/^\//, '').replace(/\s|%20/g, ''),
       kind: result.kind || item.kind,
       sizeKb,
       type: result.type || item.type,

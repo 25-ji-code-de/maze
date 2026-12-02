@@ -29,6 +29,13 @@ test('老式存储键落到存储站', () => {
   assert.equal(resolveResource('/u123/file.pdf', 'file'), `${STORAGE_BASE}/u123/file.pdf`);
 });
 
+test('UUID 内部空白/%20 容错（上游 81ae3c5），老键不动', () => {
+  assert.equal(resolveResource(`${UUID.slice(0, 8)} ${UUID.slice(8)}`, 'image'), `${RESOURCE_BASE}/images/${UUID}`);
+  assert.equal(resolveResource(UUID.replace('-', '-%20'), 'file'), `${RESOURCE_BASE}/files/${UUID}`);
+  // 老键里的空格不是 UUID，原样保留（不参与清洗）
+  assert.equal(resolveResource('u123/my file.pdf', 'file'), `${STORAGE_BASE}/u123/my file.pdf`);
+});
+
 test('空值返回空串', () => {
   assert.equal(resolveResource(''), '');
   assert.equal(resolveResource('   '), '');
