@@ -31,6 +31,8 @@ export type ChatState = {
   identityId: string;
   /** 当前房间的在线成员（服务端按 joined/quit/profile 逐个推，我们自己维护） */
   members: Member[];
+  /** 限流冷却的截止时刻（ms 时间戳，0=无冷却）；待发送横幅靠它显示冷却状态 */
+  cooldownUntil: number;
 };
 
 const initialState: ChatState = {
@@ -46,6 +48,7 @@ const initialState: ChatState = {
   identity: '',
   identityId: '',
   members: [],
+  cooldownUntil: 0,
 };
 
 type Listener = () => void;

@@ -33,7 +33,7 @@ import {
 import { AppState } from 'react-native';
 import { getViewingRoom } from '../notify';
 import { isMentioned } from '../sekai/mention.ts';
-import { chatStore } from '../store';
+import { chatStore, type ChatState } from '../store';
 import * as nativeRelay from '../../modules/relay-service';
 import { type Member, type WireUser, applyPresence, readPresence } from '../sekai/presence';
 import { ensureGuestSession } from './guest-session';
@@ -104,6 +104,12 @@ export class UpstreamClient {
    * 否则写进僵尸 socket 的消息会让「等待确认」横幅永久卡住（真机实锤过）。
    */
   private handedOff = new Map<string, number>();
+  /** 服务端明确拒收（message_repeated 等）= 从未送达的 cmsgId：重发时跳过查重撤队 */
+  private readonly knownUndelivered = new Set<string>();
+  /** 每房间最近一次交出的 cmsgId：限流帧回来时定位是哪条被拒 */
+  private readonly lastHandoffByRoom = new Map<string, string>();
+  /** 冷却倒计时 tick：每秒刷 store 驱动横幅倒数，到点清冷却状态 */
+  private cooldownTick: ReturnType<typeof setInterval> | null = null;
   /** 正在 flushOutbox 的房间：同房间并发 flush 会重复投递（见 flushOutbox） */
   private flushing = new Set<string>();
   /** 每个房间的在线成员。服务端不发完整名单，只推增量，所以只能自己攒。 */
@@ -195,6 +201,11 @@ export class UpstreamClient {
       clearInterval(this.outboxSweep);
       this.outboxSweep = null;
     }
+    if (this.cooldownTick) {
+      clearInterval(this.cooldownTick);
+      this.cooldownTick = null;
+      chatStore.set({ cooldownUntil: 0 });
+    }
     for (const unsubscribe of this.nativeSubscriptions) unsubscribe();
     this.nativeSubscriptions = [];
     if (this.useNative) nativeRelay.stopUpstream();
@@ -260,6 +271,7 @@ export class UpstreamClient {
       const link = this.links.get(room);
       if (link?.ready && nativeRelay.sendUpstream(room, trimmed)) {
         this.handedOff.set(cmsgId, Date.now());
+        this.lastHandoffByRoom.set(room, cmsgId);
       }
       return;
     }
@@ -694,7 +706,15 @@ export class UpstreamClient {
       return;
     }
 
-    if (typeof frame.error === 'string') chatStore.set({ detail: frame.error });
+    // lease 探测/换证撞上服务端 busy 的瞬态拒绝：我们的探测下一秒就重试成功了，
+    // 显示出来只会把正在展示的限流提示顶掉（2026-12-02 真机实锤）——只记日志不进 UI
+    if (typeof frame.error === 'string') {
+      if (frame.error === 'Please wait for the previous action.') {
+        if (__DEV__) console.log('[direct] busy 碰撞，忽略', link.room);
+      } else {
+        chatStore.set({ detail: frame.error });
+      }
+    }
   }
 
   private handleCode(link: Link, frame: Record<string, unknown>, nativeMode = false): void {
@@ -718,13 +738,44 @@ export class UpstreamClient {
         void this.reconnectWithFreshSession(link);
         return;
       }
-      case 'rate_limited': {
-        // 冷却秒数进闸：重连调度和 outbox flush 都会让路（caae885）
+      case 'rate_limited':
+      case 'message_repeated': {
+        // 冷却秒数进闸：重连调度和 outbox flush 都会让路（caae885）。
+        // message_repeated 是重复保护的冷却帧（60s 窗口），同款处理
         const seconds = retryAfterFromFrame(frame);
         if (seconds) this.rateGate.defer(seconds);
-        chatStore.set({
-          detail: seconds ? `发送太快，${seconds} 秒后自动放行` : '发送太快，稍后再试',
-        });
+        const cooldownText =
+          code === 'message_repeated'
+            ? seconds
+              ? `内容重复，${seconds} 秒后可再发`
+              : '内容重复，稍后再试'
+            : seconds
+              ? `发送太快，${seconds} 秒后自动放行`
+              : '发送太快，稍后再试';
+        chatStore.set({ detail: cooldownText, cooldownUntil: seconds ? Date.now() + seconds * 1000 : 0 });
+        // 冷却倒计时：每秒刷 store 驱动「待发送」横幅的秒数；到点自动撤提示——
+        // 不然用户不知道什么时候恢复（2026-12-02 用户反馈）
+        if (this.cooldownTick) clearInterval(this.cooldownTick);
+        if (seconds) {
+          const target = Date.now() + seconds * 1000;
+          this.cooldownTick = setInterval(() => {
+            if (Date.now() >= target) {
+              if (this.cooldownTick) clearInterval(this.cooldownTick);
+              this.cooldownTick = null;
+              const patch: Partial<ChatState> = { cooldownUntil: 0 };
+              if (chatStore.getState().detail === cooldownText) patch.detail = '';
+              chatStore.set(patch);
+              return;
+            }
+            chatStore.set({ cooldownUntil: target });
+          }, 1000);
+        }
+        if (code === 'message_repeated') {
+          // 服务端明确拒了这条 = 从未送达；给最近交出的那条打标，
+          // 重发时跳过「查重撤队」（查重会拿内容相同的已送达前两条误判它已送达）
+          const recent = this.lastHandoffByRoom.get(link.room);
+          if (recent) this.knownUndelivered.add(recent);
+        }
         return;
       }
       case 'guest_unavailable':
@@ -814,9 +865,12 @@ export class UpstreamClient {
     void (async () => {
       try {
         for (const item of await listOutbox(room)) {
+          // 服务端明确拒收过的（message_repeated）= 从未送达：跳过 75s 等待和
+          // 查重撤队——查重会拿内容相同的已送达前两条误判它已送达（2026-12-02 实锤）
+          const undelivered = this.knownUndelivered.has(item.cmsgId);
           const handedAt = this.handedOff.get(item.cmsgId);
-          if (handedAt && Date.now() - handedAt < HANDOFF_TIMEOUT_MS) continue;
-          if (handedAt) {
+          if (!undelivered && handedAt && Date.now() - handedAt < HANDOFF_TIMEOUT_MS) continue;
+          if (handedAt && !undelivered) {
             // 超时重发前先查历史：回显可能只是丢在断线窗口里，其实已送达——
             // 那就只撤队，别真的重发一条一模一样的（公屏复读很社死）
             const recent = await listMessages(room, 200);
@@ -832,6 +886,8 @@ export class UpstreamClient {
             : link.ws !== null && this.sendOverSocket(link, item.body);
           if (!sent) return;
           this.handedOff.set(item.cmsgId, Date.now());
+          this.lastHandoffByRoom.set(room, item.cmsgId);
+          this.knownUndelivered.delete(item.cmsgId);
         }
       } finally {
         this.flushing.delete(room);

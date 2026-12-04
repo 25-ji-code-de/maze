@@ -463,7 +463,9 @@ export function ChatScreen({
       {state.pending.length > 0 ? (
         <Text style={styles.pending}>
           {state.status === 'online'
-            ? `${state.pending.length} 条待发送，等待中继确认…`
+            ? state.cooldownUntil > Date.now()
+              ? `${state.pending.length} 条待发送，限流冷却 ${Math.max(1, Math.ceil((state.cooldownUntil - Date.now()) / 1000))}s，到点自动重发…`
+              : `${state.pending.length} 条待发送，等待中继确认…`
             : `离线中：${state.pending.length} 条已暂存，恢复后自动发送`}
         </Text>
       ) : null}

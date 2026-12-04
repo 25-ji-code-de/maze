@@ -700,8 +700,9 @@ class UpstreamForegroundService : Service() {
 
     val code = frame.optString("code", "")
     if (code.isNotEmpty()) {
-      if (code == "rate_limited") {
-        // reconnectAfter 优先（关帧场景），退化 retryAfter；服务端单位是秒
+      if (code == "rate_limited" || code == "message_repeated") {
+        // reconnectAfter 优先（关帧场景），退化 retryAfter；服务端单位是秒。
+        // message_repeated（重复保护冷却）同款进闸
         val seconds = when {
           frame.has("reconnectAfter") -> frame.optLong("reconnectAfter")
           else -> frame.optLong("retryAfter")
@@ -804,7 +805,10 @@ class UpstreamForegroundService : Service() {
           links.values.forEach { each -> each.socket?.send(frame) }
         }
       }
-      "auth_unavailable", "guest_unavailable", "rate_limited" -> {
+      // rate_limited 不在这里关 ready：非关帧的限流（消息冷却）socket 还活着，
+      // 打死 ready 会让发送队列卡死（guest 探测回音不是 session 帧，恢复不了）。
+      // 冷却由 retryNotBeforeMs 闸负责，关帧场景 socket 自己会关。
+      "auth_unavailable", "guest_unavailable" -> {
         link.ready = false
         Log.w(TAG, "[${link.room}] 服务端 code=$code")
       }
