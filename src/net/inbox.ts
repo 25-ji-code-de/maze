@@ -9,7 +9,7 @@
 
 import type { Settings } from '../config';
 import { countUnread, setLastSeq, setReadSeq, type StoredMessage } from '../db';
-import { getViewingRoom, notifyMessage } from '../notify';
+import { getViewingRoom, isViewingAtBottom, notifyMessage } from '../notify';
 import { isMentioned } from '../sekai/mention.ts';
 import { chatStore } from '../store';
 
@@ -29,7 +29,9 @@ export async function deliver(
   await setLastSeq(message.source, message.room, message.seq);
 
   const isOpenRoom = message.room === settings.room;
-  const isBeingRead = getViewingRoom() === message.room;
+  // 新语义（T16.2 对齐上游336554a）：看房但滚在上面读历史时不算「正在读」——
+  // 计入未读、顶栏走字；只有停在底部才推进游标
+  const isBeingRead = getViewingRoom() === message.room && isViewingAtBottom();
   const mentioned = !message.self && isMentioned(message.body, identity, identityId);
 
   if (isOpenRoom) chatStore.mergeMessages([message]);

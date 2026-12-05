@@ -108,7 +108,7 @@ export class RelayClient {
     this.settings = { ...settings, room };
     chatStore.set({ activeRoom: room, messages: [], pending: [], detail: '' });
     await this.loadRoom(room);
-    await this.markRead(room);
+    // 不在这里 markRead：进房按书签决定读没读（T16.2，与直连同款）
     await this.refreshPending(room);
   }
 

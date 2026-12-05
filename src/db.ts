@@ -183,6 +183,53 @@ export async function listMessages(room: string, limit = 200): Promise<StoredMes
 }
 
 /**
+ * 以 seq 为上界往老方向取一窗（含 seq 本身），用于书签不在最近 N 条时本地补载。
+ * seq 是 (source, room) 内唯一，按 source 过滤避免跨上游撞号。
+ */
+export async function listMessagesUptoSeq(
+  source: string,
+  room: string,
+  seq: number,
+  limit = 200,
+): Promise<StoredMessage[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<MessageRow>(
+    `SELECT source, room, seq, ts, sender, body, self FROM (
+       SELECT source, room, seq, ts, sender, body, self FROM messages
+        WHERE source = ? AND room = ? AND seq <= ?
+        ORDER BY seq DESC LIMIT ?
+     ) ORDER BY ts ASC, seq ASC`,
+    source,
+    room,
+    seq,
+    limit,
+  );
+  return rows.map(toStoredMessage);
+}
+
+/** seq ∈ [from, to) 按 seq 升序；补书签与最近窗口之间的断层，保证 offset 连续。 */
+export async function listMessagesSeqRange(
+  source: string,
+  room: string,
+  fromSeq: number,
+  toSeq: number,
+  limit = 400,
+): Promise<StoredMessage[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<MessageRow>(
+    `SELECT source, room, seq, ts, sender, body, self FROM messages
+      WHERE source = ? AND room = ? AND seq >= ? AND seq < ?
+      ORDER BY seq ASC LIMIT ?`,
+    source,
+    room,
+    fromSeq,
+    toSeq,
+    limit,
+  );
+  return rows.map(toStoredMessage);
+}
+
+/**
  * 给「上游只给 timestamp、不给 seq」的协议分配本地序号。
  *
  * seq 在同一 (source, room) 内严格递增；服务端每次连上都会把历史整段重放，
@@ -236,6 +283,43 @@ export async function getReadSeq(source: string, room: string): Promise<number> 
 
 export async function setReadSeq(source: string, room: string, seq: number): Promise<void> {
   await setKey(`read:${source}:${room}`, String(seq));
+}
+
+/**
+ * 阅读位置书签（对齐上游 nightcord-reading，2026-12-02 T16.2）：
+ * 滚动离开底部时记下「最新可见消息的 seq + 滚动偏移」，进房时恢复到这。
+ * 到达底部即清除（= 读到最新，下次进房直接落底）。
+ */
+export type ReadingPosition = {
+  /** 最新一条可见消息的 seq（恢复用它 scrollToIndex，比 offset 抗内容增删） */
+  seq: number;
+  /** 该位置的滚动偏移（seq 找不到时的兜底） */
+  offset: number;
+  /** 该消息的 ts（快速比对 & 展示用） */
+  ts: number;
+};
+
+export async function getReadPos(source: string, room: string): Promise<ReadingPosition | null> {
+  const value = await getKey(`readpos:${source}:${room}`);
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as ReadingPosition;
+    return Number.isFinite(parsed.seq) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setReadPos(
+  source: string,
+  room: string,
+  pos: ReadingPosition | null,
+): Promise<void> {
+  if (!pos) {
+    await setKey(`readpos:${source}:${room}`, '');
+    return;
+  }
+  await setKey(`readpos:${source}:${room}`, JSON.stringify(pos));
 }
 
 /** 未读 = 当前上游 seq 大于已读游标的条数（别的上游的记录早就算读过了）。 */

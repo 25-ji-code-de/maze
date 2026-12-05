@@ -12,6 +12,12 @@ import { toPlainText } from '../sekai/tokenize';
 let appActive = false;
 /** 会话页正在显示的房间；null 表示用户停在房间列表或别处。 */
 let viewingRoom: string | null = null;
+/**
+ * 正在看的房间是否停在列表底部（inverted 下 offset≈0 = 最新）。
+ * 新语义（T16.2 对齐上游）：只有在底部才算「正在读」——滚上去读历史时
+ * 新消息要计入未读，不能落库就推进已读游标。
+ */
+let viewingAtBottom = true;
 
 /**
  * 这里一律允许展示：是否该打扰用户已经由 notifyMessage 按
@@ -34,11 +40,20 @@ export function setAppActive(active: boolean): void {
 
 export function setViewingRoom(room: string | null): void {
   viewingRoom = room;
+  viewingAtBottom = true; // 换房/离开后默认视为到底，直到 ChatScreen 恢复书签再改
   nativeRelay.updateViewing(appActive, room);
 }
 
 export function getViewingRoom(): string | null {
   return viewingRoom;
+}
+
+export function setViewingAtBottom(atBottom: boolean): void {
+  viewingAtBottom = atBottom;
+}
+
+export function isViewingAtBottom(): boolean {
+  return viewingAtBottom;
 }
 
 export async function ensureNotificationPermission(): Promise<boolean> {

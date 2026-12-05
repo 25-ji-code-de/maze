@@ -231,7 +231,8 @@ export class UpstreamClient {
       members: this.rosters.get(room) ?? [],
     });
     await this.loadRoom(room);
-    await this.markRead(room);
+    // 不在这里 markRead：新语义（T16.2）由 ChatScreen 进房时按书签决定——
+    // 有书签恢复位置（继续计入未读），没书签落底即读
     await this.refreshPending(room);
   }
 

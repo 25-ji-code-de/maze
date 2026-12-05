@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
+  AppState,
   FlatList,
   Keyboard,
   KeyboardAvoidingView,
@@ -14,11 +15,13 @@ import {
   Text,
   TextInput,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import { MESSAGE_MAX_LENGTH, type Settings } from '../config';
-import { listMessages, type StoredMessage } from '../db';
+import { countUnread, getReadPos, listMessages, listMessagesSeqRange, listMessagesUptoSeq, setReadPos, type StoredMessage } from '../db';
 import { chatClient } from '../net/client';
 import { ANON_MAX_UPLOAD_BYTES, uploadFile, type UploadItem } from '../net/upload';
 import { resolveUploadSize } from '../net/upload-gateway';
@@ -43,7 +46,7 @@ import { formatMessageTime } from './timestamp';
 import { applySugar } from '../sekai/sugar';
 import { AI_PERSONAS } from '../sekai/personas';
 import { type StickerIndex, isLoaded, loadStickerIndex, peekIndex } from '../sekai/stickers';
-import { setViewingRoom } from '../notify';
+import { setViewingAtBottom, setViewingRoom } from '../notify';
 import { chatStore, type Status } from '../store';
 import { VoiceBar, VoiceProvider, VoiceToggle } from './VoicePanel';
 import { color, radius, rgb, space, text, weight } from './theme';
@@ -79,6 +82,173 @@ export function ChatScreen({
   const [stickers, setStickers] = useState<StickerIndex>(() => peekIndex());
   const listRef = useRef<FlatList<StoredMessage> | null>(null);
   const room = state.activeRoom || settings.room;
+  /** 书签/未读游标的分区键：与 markRead 同源（直连=上游地址，中继=中继地址） */
+  const source = settings.mode === 'relay' ? settings.relayUrl : settings.upstreamOrigin;
+
+  // --- 阅读位置（T16.2 对齐上游336554a）----------------------------------
+  /** 列表是否停在底部（inverted 下 offset≈0）；驱动 pill 与「是否正在读」 */
+  const [atBottom, setAtBottomState] = useState(true);
+  const atBottomRef = useRef(true);
+  /**
+   * 定位完成才显形列表。消息依赖重放异步到位，直接渲染会先落在底部、
+   * 书签跳转再"突然滚上去"（2026-12-02 用户反馈）。
+   * 初始即隐藏（冷启动首帧也不可见）；判定用 placedRef 而不是 state——
+   * scrollToIndex 失败兜底的闭包必须拿到同步值，等 React 重渲染会拿到
+   * 旧的 listPlaced，把恢复期的瞬移误判成动画（冷启动长滚动实锤）。
+   */
+  const [listPlaced, setListPlaced] = useState(false);
+  const placedRef = useRef(false);
+  /** scrollToIndex 失败连击计数：防止未测量目标无限重试；仅换房清零 */
+  const scrollFailCountRef = useRef(0);
+  /** 最近一次 onContentSizeChange 的高度：空白期推进恢复时判断测量是否跟上 */
+  const contentSizeRef = useRef(0);
+  const revealList = () => {
+    placedRef.current = true;
+    setListPlaced(true);
+    if (__DEV__) console.log('[scroll] 显形列表', room);
+  };
+  const restoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 最近一条可见消息（inverted 下 index 最小者 = 屏幕最下方的最新可见行） */
+  const viewableRef = useRef<{ seq: number; ts: number } | null>(null);
+  const scrollOffsetRef = useRef(0);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  /** 程序性滚动统一入口：谁调的、滚到哪，一条日志对齐帧 */
+  const logScroll = useCallback((how: string, detail: string) => {
+    if (__DEV__) console.log('[scroll]', how, detail, 'placed=', placedRef.current, 'room=', room);
+  }, [room]);
+
+  /** 手势 vs 程序：拖动开始/结束单独打标，方便和 offset 跳变对帧 */
+  const dragRef = useRef(false);
+  /** 上一帧 y；|Δy| 超阈值记一次跳变（抓"没人调 scrollTo 却在跳"） */
+  const lastJumpYRef = useRef<number | null>(null);
+  const lastJumpAtRef = useRef(0);
+
+  /**
+   * 锚点：滚在上面时「要钉住的那条」= 屏幕最下方可见行。
+   * 收消息会整表重测（contentSize 塌了又爬）、同一 y 底下内容被抽换，
+   * 视口就跳；数据一变按 anchorSeq scrollToIndex 钉回去。
+   * 钉的过程中不更新 anchor，防被抽换后的错误可见行带跑。
+   */
+  const anchorSeqRef = useRef<number | null>(null);
+  const needPinRef = useRef(false);
+  /** DEV：行高快照，抓 contentSize 空转时是谁在变高 */
+  const rowHeightRef = useRef(new Map<number, number>());
+
+  /** 滚离底部时防抖存书签；到底不存（到底=读到最新，书签由清空表达） */
+  const persistReadPos = useCallback(() => {
+    const visible = viewableRef.current;
+    if (!visible || atBottomRef.current) return;
+    void setReadPos(source, room, { seq: visible.seq, ts: visible.ts, offset: scrollOffsetRef.current });
+  }, [source, room]);
+
+  const scheduleReadPosSave = useCallback(() => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null;
+      persistReadPos();
+    }, 180);
+  }, [persistReadPos]);
+
+  const handleScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const y = event.nativeEvent.contentOffset.y;
+      const prev = scrollOffsetRef.current;
+      scrollOffsetRef.current = y;
+      // 跳变检测：非拖动中、一帧内位移过大 = 程序滚 / 数据重排，不是手指
+      const dy = y - prev;
+      const now = Date.now();
+      if (!dragRef.current && Math.abs(dy) > 80 && now - lastJumpAtRef.current > 150) {
+        lastJumpAtRef.current = now;
+        logScroll('offset跳变', `y ${Math.round(prev)}→${Math.round(y)} Δ${Math.round(dy)}`);
+      }
+      lastJumpYRef.current = y;
+      const nowAtBottom = y <= 40; // inverted：0=最新；容一点回弹
+      if (nowAtBottom === atBottomRef.current) {
+        if (!nowAtBottom) scheduleReadPosSave();
+        return;
+      }
+      atBottomRef.current = nowAtBottom;
+      setAtBottomState(nowAtBottom);
+      setViewingAtBottom(nowAtBottom);
+      logScroll('atBottom→' + nowAtBottom, `y=${Math.round(y)} drag=${dragRef.current}`);
+      if (nowAtBottom) {
+        // 滚回底部 = 读到最新：撤书签、推进游标
+        needPinRef.current = false;
+        anchorSeqRef.current = null;
+        if (saveTimerRef.current) {
+          clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        void setReadPos(source, room, null);
+        void chatClient.markRoomRead(room);
+      } else {
+        scheduleReadPosSave();
+      }
+    },
+    [source, room, scheduleReadPosSave, logScroll],
+  );
+
+  const handleScrollBeginDrag = useCallback(() => {
+    dragRef.current = true;
+    needPinRef.current = false; // 手指接管，别再跟用户抢
+    logScroll('手势按下', `y=${Math.round(scrollOffsetRef.current)}`);
+  }, [logScroll]);
+
+  const handleScrollEndDrag = useCallback(() => {
+    dragRef.current = false;
+    logScroll('手势抬起', `y=${Math.round(scrollOffsetRef.current)}`);
+  }, [logScroll]);
+
+  const handleMomentumEnd = useCallback(() => {
+    logScroll('惯性结束', `y=${Math.round(scrollOffsetRef.current)}`);
+  }, [logScroll]);
+
+  /** 可见行跟踪：inverted 下取 index 最小的可见项 = 屏幕最下方的最新可见行 */
+  const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 30, minimumViewTime: 150 }).current;
+  const handleViewableChanged = useRef((info: { viewableItems: Array<{ item: StoredMessage; index?: number | null }> }) => {
+    const items = info.viewableItems.filter((viewable) => viewable.index != null);
+    if (!items.length) return;
+    const newest = items.reduce((a, b) => ((a.index ?? 0) <= (b.index ?? 0) ? a : b));
+    const item = newest.item;
+    if (item && item.seq != null) {
+      const prev = viewableRef.current;
+      viewableRef.current = { seq: item.seq, ts: item.ts };
+      // 钉锚窗内不改 anchor：重测抽换/钉偏后的可见行是瞬态的，跟它会把锚带跑
+      // （实测 3720→3729→3740 一路漂到底）
+      if (!needPinRef.current) anchorSeqRef.current = item.seq;
+      // 只在「屏幕最下方可见行」换人时打，避免 viewability 高频刷屏
+      if (__DEV__ && (!prev || prev.seq !== item.seq)) {
+        console.log('[scroll] 可见底行', `seq ${prev?.seq ?? 'null'}→${item.seq}`, 'y=', Math.round(scrollOffsetRef.current), 'needPin=', needPinRef.current);
+      }
+    }
+  }).current;
+
+  /** 跳到最新：落底 + 撤书签 + 推进游标（pill 的动作） */
+  const jumpLatest = useCallback(() => {
+    // 立刻撤徽章：pill 的消失不等 DB 往返，否则有明显卡顿（2026-12-02 反馈）
+    chatStore.setUnread(room, 0);
+    chatStore.setMentions(room, 0);
+    logScroll('jumpLatest', 'scrollToOffset 0 animated');
+    listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    void setReadPos(source, room, null);
+    void chatClient.markRoomRead(room);
+  }, [source, room, logScroll]);
+
+  // 切后台/卸载时把书签落盘（对齐上游 acaddf5 的 checkpoint）
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next !== 'active') persistReadPos();
+    });
+    return () => {
+      subscription.remove();
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      persistReadPos();
+    };
+  }, [persistReadPos]);
 
   /**
    * 列表是 inverted 的：数组倒序喂给 FlatList，index 0 画在最下面。
@@ -86,6 +256,45 @@ export function ChatScreen({
    * （估出来的位置一轮滚不到位，补滚一轮就是用户看到的「闪两下」）。
    */
   const reversed = useMemo(() => [...state.messages].reverse(), [state.messages]);
+  /** 数据重排日志：messages 引用变了但长度没变也可能是去重重排，都会引起 FlatList 重算 */
+  const prevMsgLenRef = useRef(-1);
+  const prevMsgTopRef = useRef<string>('');
+  /** 钉锚闸门：只跟 messages 引用；首帧/换房由进房 effect 负责，这里不抢 */
+  const lastPinnedMsgsRef = useRef<StoredMessage[] | null>(null);
+  useEffect(() => {
+    if (!__DEV__) return;
+    const n = state.messages.length;
+    const top = n ? `${state.messages[n - 1].seq}:${state.messages[n - 1].ts}` : '';
+    if (n !== prevMsgLenRef.current || top !== prevMsgTopRef.current) {
+      logScroll('数据变化', `n=${prevMsgLenRef.current}→${n} top=${top} active=${state.activeRoom}`);
+      prevMsgLenRef.current = n;
+      prevMsgTopRef.current = top;
+    }
+  }, [state.messages, state.activeRoom, logScroll]);
+
+  /**
+   * 收消息/重排后钉锚：滚在上面时新消息插进 inverted 的 index 0，
+   * 同一 y 底下内容被抽换（contentSize 塌了又爬 + 可见底行乱跳）→ 视口跳。
+   * 到底不钉——本来就该跟着新消息走。
+   *
+   * 2026-12-05 改：contentSize 连环重钉会和 VirtualizedList 估高互喂，
+   * y 被 ±300px 拉扯（锚点钉回→offset跳变→再钉）。改由 FlatList 的
+   * maintainVisibleContentPosition 在原生侧按可见行位移校正 scrollY，
+   * 这里只冻锚、不再主动 scrollToIndex。
+   */
+  useLayoutEffect(() => {
+    const first = lastPinnedMsgsRef.current === null;
+    lastPinnedMsgsRef.current = state.messages;
+    if (first) return; // 进房/首帧交给恢复书签 effect
+    if (!placedRef.current || atBottomRef.current || dragRef.current) return;
+    needPinRef.current = true;
+    const clear = setTimeout(() => {
+      needPinRef.current = false;
+      if (__DEV__) console.log('[scroll] 锚点稳定窗结束');
+    }, 600);
+    return () => clearTimeout(clear);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.messages]);
 
   /** 回复卡反查被回复的消息：按上游 ts 找，时间戳在一条房间里唯一。 */
   const byTs = useMemo(() => {
@@ -101,12 +310,13 @@ export function ChatScreen({
     (ts: number) => {
       const index = reversed.findIndex((message) => message.ts === ts);
       if (index < 0) return;
+      logScroll('jumpTo(回复)', `index=${index} animated`);
       listRef.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true });
       setFlashTs(ts);
       if (flashTimer.current) clearTimeout(flashTimer.current);
       flashTimer.current = setTimeout(() => setFlashTs(null), 2000);
     },
-    [reversed],
+    [reversed, logScroll],
   );
 
   useEffect(
@@ -128,15 +338,127 @@ export function ChatScreen({
 
   useEffect(() => {
     let cancelled = false;
+    // 每次换房：先假定落底，恢复书签成功再翻转；列表先藏起来定位后再显
+    atBottomRef.current = true;
+    setAtBottomState(true);
+    placedRef.current = false;
+    setListPlaced(false);
+    lastJumpYRef.current = null;
+    scrollFailCountRef.current = 0;
+    // 换房作废旧锚：上一房的 seq 在新消息集里没有意义
+    anchorSeqRef.current = null;
+    needPinRef.current = false;
+    lastPinnedMsgsRef.current = null;
+    if (restoreTimerRef.current) {
+      clearTimeout(restoreTimerRef.current);
+      restoreTimerRef.current = null;
+    }
+    logScroll('进房/换房effect', '藏列表，准备恢复');
     void (async () => {
       const cached = await listMessages(room, 200);
-      if (!cancelled && cached.length) chatStore.mergeMessages(cached);
-      if (!cancelled) await chatClient.markRoomRead(room);
+      if (cancelled) return;
+      if (cached.length) chatStore.mergeMessages(cached);
+      const pos = await getReadPos(source, room);
+      if (cancelled) return;
+      if (!pos) {
+        await chatClient.markRoomRead(room);
+        if (!cancelled) revealList();
+        return;
+      }
+      const hitSeq = (messages: StoredMessage[]) =>
+        messages.findIndex((message) => message.seq === pos.seq && message.source === source);
+      let ascending = hitSeq(chatStore.getState().messages);
+      if (ascending < 0) {
+        // 书签不在最近窗口：本地往老方向补，覆盖书签
+        logScroll('书签不在窗口，本地补载', `seq=${pos.seq}`);
+        const older = await listMessagesUptoSeq(source, room, pos.seq, 200);
+        if (cancelled) return;
+        if (older.length) chatStore.mergeMessages(older);
+        ascending = hitSeq(chatStore.getState().messages);
+      }
+      // 补完仍可能在「书签段 ↔ 最近 200」之间留 seq 断层：offset 是按连续内容存的，
+      // 有洞就会对不准，scrollToIndex 也会因中间缺行估偏。把断层桥上。
+      if (ascending >= 0) {
+        const all = chatStore.getState().messages.filter((m) => m.source === source);
+        const seqs = all.map((m) => m.seq).sort((a, b) => a - b);
+        let gapFrom = -1;
+        let gapTo = -1;
+        for (let i = 1; i < seqs.length; i++) {
+          if (seqs[i] !== seqs[i - 1] + 1 && seqs[i - 1] >= pos.seq - 1 && seqs[i] <= pos.seq + 400) {
+            // 只桥书签附近的洞，避免一次拉爆
+            if (seqs[i - 1] < pos.seq || seqs[i - 1] + 50 >= pos.seq) {
+              gapFrom = seqs[i - 1] + 1;
+              gapTo = seqs[i];
+              break;
+            }
+          }
+        }
+        if (gapFrom > 0) {
+          logScroll('补书签断层', `${gapFrom}..<${gapTo}`);
+          const bridge = await listMessagesSeqRange(source, room, gapFrom, gapTo, 400);
+          if (cancelled) return;
+          if (bridge.length) chatStore.mergeMessages(bridge);
+          ascending = hitSeq(chatStore.getState().messages);
+        }
+      }
+      if (ascending < 0) {
+        logScroll('书签失效', `seq=${pos.seq} 本地未命中`);
+        await chatClient.markRoomRead(room);
+        if (!cancelled) revealList();
+        return;
+      }
+      setAtBottomState(false);
+      atBottomRef.current = false;
+      setViewingAtBottom(false);
+      if (!cancelled) chatStore.setUnread(room, await countUnread(source, room));
+      // 空白期分段推进：VirtualizedList 没有 getItemLayout，一次 scrollToOffset
+      // 到远处会被未测量的 contentSize 钳住（实测 14728→3404）。反复顶到
+      // 目标 offset 让沿途 cell 挂载测量，contentSize 长够后再落到书签，
+      // 全程列表透明，最后只显形一次。恢复期绝不 scrollToIndex（未测量会失败重试成环）。
+      const target = Math.max(0, pos.offset);
+      logScroll('恢复书签offset', `seq=${pos.seq} target=${Math.round(target)}`);
+      // 不写入 restoreTimerRef：cleanup 若 clearTimeout 会卡死 await；
+      // 短 timer 自然走完，循环每步检查 cancelled 即可退出。
+      const wait = (ms: number) => new Promise<void>((resolve) => {
+        setTimeout(resolve, ms);
+      });
+      void (async () => {
+        let prevY = -1;
+        let prevH = -1;
+        let stuck = 0;
+        for (let i = 0; i < 80 && !cancelled; i++) {
+          listRef.current?.scrollToOffset({ offset: target, animated: false });
+          await wait(50);
+          if (cancelled) return;
+          const y = scrollOffsetRef.current;
+          const h = contentSizeRef.current;
+          if (Math.abs(y - target) <= 24) {
+            logScroll('恢复到位', `i=${i} y=${Math.round(y)} h=${Math.round(h)}`);
+            break;
+          }
+          if (y === prevY && h === prevH) {
+            stuck += 1;
+            if (stuck >= 4) {
+              logScroll('恢复卡住提前显形', `i=${i} y=${Math.round(y)} h=${Math.round(h)} target=${Math.round(target)}`);
+              break;
+            }
+          } else {
+            stuck = 0;
+          }
+          prevY = y;
+          prevH = h;
+        }
+        if (!cancelled) revealList();
+      })();
     })();
     return () => {
       cancelled = true;
+      if (restoreTimerRef.current) {
+        clearTimeout(restoreTimerRef.current);
+        restoreTimerRef.current = null;
+      }
     };
-  }, [room]);
+  }, [room, source, logScroll]);
 
   /** 在光标/选区处插入文字，并把光标放到指定位置。 */
   const insert = (text: string, caretBack = 0) => {
@@ -258,7 +580,10 @@ export function ChatScreen({
     setForcedCaret(null);
     void chatClient.send(payload);
     // 自己发完要能立刻看到：offset 0 就是最新，是精确位置，不存在估错的问题
-    requestAnimationFrame(() => listRef.current?.scrollToOffset({ offset: 0, animated: false }));
+    requestAnimationFrame(() => {
+      logScroll('send后落底', 'scrollToOffset 0');
+      listRef.current?.scrollToOffset({ offset: 0, animated: false });
+    });
   };
 
   /**
@@ -388,13 +713,19 @@ export function ChatScreen({
         {/* 语音面板挂在顶栏下方：有人在语音时自己展开，已加入时变通话控制条 */}
         <VoiceBar />
 
-      <FlatList
-        ref={listRef}
-        inverted
-        data={reversed}
-        keyExtractor={(item) => `${item.source}|${item.room}|${item.seq}`}
-        contentContainerStyle={styles.list}
-        renderItem={({ item, index }) => {
+      <View style={styles.listContainer}>
+        <FlatList
+          ref={listRef}
+          inverted
+          data={reversed}
+          keyExtractor={(item) => `${item.source}|${item.room}|${item.seq}`}
+          contentContainerStyle={styles.list}
+          style={listPlaced ? styles.listPlaced : styles.listHidden}
+          onScroll={handleScroll}
+          scrollEventThrottle={100}
+          onViewableItemsChanged={handleViewableChanged}
+          viewabilityConfig={viewabilityConfig}
+          renderItem={({ item, index }) => {
           // 自己发的（包括自己 @everyone）不标 @你——那是叫别人的
           const mine = !item.self && isMentioned(item.body, state.identity, state.identityId);
           // AI 代发：正文带 `[人设名]` 时，作者显示人设、后面挂「由 X 转发」，
@@ -417,6 +748,15 @@ export function ChatScreen({
                 setReplyTo({ ts: item.ts, sender: item.sender || '未知', body: item.body })
               }
               delayLongPress={400}
+              onLayout={(e) => {
+                if (!__DEV__) return;
+                const h = Math.round(e.nativeEvent.layout.height);
+                const prevH = rowHeightRef.current.get(item.seq);
+                if (prevH !== undefined && prevH !== h) {
+                  console.log('[scroll] 行高变化', `seq=${item.seq}`, `${prevH}→${h}`, 'idx=', index, 'body=', body.slice(0, 40));
+                }
+                rowHeightRef.current.set(item.seq, h);
+              }}
               style={[
                 styles.row,
                 mine && styles.rowMentioned,
@@ -448,17 +788,62 @@ export function ChatScreen({
             </Pressable>
           );
         }}
-        // 行高不固定，scrollToIndex 可能先失败：按平均高度估一个位置再重试一次
+        // 行高不固定，scrollToIndex 可能先失败：按平均高度估一个位置再重试。
+        // 必须封顶——目标行始终未测量时会无限 fail→retry，用户看到连环跳。
         onScrollToIndexFailed={(info) => {
+          const restoring = !placedRef.current;
+          const prev = scrollFailCountRef.current;
+          logScroll('scrollToIndex失败', `index=${info.index} avg=${Math.round(info.averageItemLength)} restoring=${restoring} try=${prev + 1}`);
+          // 上一版在 setTimeout 里把计数清零，try=3 后又从 1 开始 → 无限环。
+          // 只增不减，到 3 彻底放弃；换房时在进房 effect 里清。
+          if (prev >= 3) {
+            logScroll('scrollToIndex放弃', `index=${info.index}`);
+            return;
+          }
+          scrollFailCountRef.current = prev + 1;
           listRef.current?.scrollToOffset({
             offset: info.averageItemLength * info.index,
-            animated: true,
+            animated: false,
           });
           setTimeout(() => {
-            listRef.current?.scrollToIndex({ index: info.index, viewPosition: 0.5 });
+            logScroll('失败重试scrollToIndex', `index=${info.index} restoring=${restoring}`);
+            listRef.current?.scrollToIndex({
+              index: info.index,
+              viewPosition: restoring ? 0.25 : 0.5,
+              animated: false,
+            });
           }, 120);
         }}
+        onScrollBeginDrag={handleScrollBeginDrag}
+        onScrollEndDrag={handleScrollEndDrag}
+        onMomentumScrollEnd={handleMomentumEnd}
+        onContentSizeChange={(w, h) => {
+          contentSizeRef.current = h;
+          // 平时 contentSize 空转会刷屏淹掉行高/锚点日志；只在钉锚窗内打
+          if (__DEV__ && needPinRef.current) {
+            logScroll('contentSize', `${Math.round(w)}×${Math.round(h)} y=${Math.round(scrollOffsetRef.current)} needPin=true`);
+          }
+        }}
+        // 原生保位：index 0（最新）侧插入/删除时按可见行位移调 scrollY；
+        // 距最新端 ≤40px（= atBottom 阈值）则直接吸回底，跟旧「到底才读」一致
+        maintainVisibleContentPosition={{
+          minIndexForVisible: 0,
+          autoscrollToTopThreshold: 40,
+        }}
       />
+
+        {/* 悬浮「N 条新消息」胶囊（对齐上游 a482eae）：绝对定位浮在列表上方，
+            不占布局、不推内容；pointerEvents=box-none 让列表在胶囊外仍可滚动 */}
+        {state.unread[room] > 0 && !atBottom ? (
+          <View style={styles.pillOverlay} pointerEvents="box-none">
+            <Pressable style={styles.newMessagesPill} onPress={jumpLatest} hitSlop={8}>
+              <Text style={styles.newMessagesPillText}>
+                {state.unread[room]} 条新消息 · 回到最新
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
 
       {state.pending.length > 0 ? (
         <Text style={styles.pending}>
@@ -678,6 +1063,36 @@ const styles = StyleSheet.create({
   self: { color: rgb(color.accent) },
   body: { flex: 1, color: rgb(color.fg), fontSize: 15, lineHeight: 21 },
   pending: { color: rgb(color.fgMuted), fontSize: 12, paddingHorizontal: 16, paddingBottom: 4 },
+  listContainer: { flex: 1, position: 'relative' },
+  /** 定位完成前透明占位：防"先落底再跳书签"的闪烁（保持 flex:1 不改布局） */
+  listHidden: { flex: 1, opacity: 0 },
+  listPlaced: { flex: 1 },
+  pillOverlay: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 16,
+    alignItems: 'center',
+    zIndex: 20,
+    elevation: 6,
+    // 不拦胶囊外的触摸，列表在悬浮层下面照常滚
+    pointerEvents: 'box-none',
+  },
+  newMessagesPill: {
+    maxWidth: '88%',
+    backgroundColor: rgb(color.surfaceRaised),
+    borderColor: rgb(color.accent),
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 18,
+    paddingVertical: 7,
+    shadowColor: '#000',
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 6,
+  },
+  newMessagesPillText: { color: rgb(color.accentHover), fontSize: 13, fontWeight: '600' },
   replyBar: {
     flexDirection: 'row',
     alignItems: 'center',
