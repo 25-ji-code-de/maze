@@ -37,6 +37,7 @@ import {
 } from '../sekai/compose';
 import { StickerKeyboard } from '../sekai/components/StickerKeyboard';
 import { MembersSheet } from './MembersSheet';
+import { MessageActionsSheet, RawMessageSheet } from './MessageRawSheet';
 import { MentionSuggestions, type MentionCandidate } from '../sekai/components/MentionSuggestions';
 import { StickerSuggestions } from '../sekai/components/StickerSuggestions';
 import { SekaiBody } from '../sekai/render';
@@ -49,7 +50,7 @@ import { type StickerIndex, isLoaded, loadStickerIndex, peekIndex } from '../sek
 import { setViewingAtBottom, setViewingRoom } from '../notify';
 import { chatStore, type Status } from '../store';
 import { VoiceBar, VoiceProvider, VoiceToggle } from './VoicePanel';
-import { color, radius, rgb, space, text, weight } from './theme';
+import { color, radius, rgb, space, text, weight, useStyles } from './theme';
 
 const STATUS_TEXT: Record<Status, string> = {
   idle: '未连接',
@@ -62,10 +63,14 @@ const STATUS_TEXT: Record<Status, string> = {
 export function ChatScreen({
   settings,
   onBack,
+  onOpenDm,
 }: {
   settings: Settings;
   onBack: () => void;
+  /** 从成员资料发起私信：创建会话并切到私信线程（App 导航） */
+  onOpenDm?: (peerId: string, peerName: string, sourceRoom: string) => void;
 }) {
+  const styles = useStyles(createStyles);
   const state = useSyncExternalStore(chatStore.subscribe, chatStore.getState);
   const [draft, setDraft] = useState('');
   /** 输入框选区：插入面板要按选区包裹，不能总往末尾塞 */
@@ -76,6 +81,10 @@ export function ChatScreen({
   const [replyTo, setReplyTo] = useState<{ ts: number; sender: string; body: string } | null>(null);
   const [error, setError] = useState('');
   const [membersOpen, setMembersOpen] = useState(false);
+  /** 长按中的消息：动作面板（回复/查看原始） */
+  const [msgActions, setMsgActions] = useState<StoredMessage | null>(null);
+  /** 原始正文查看 */
+  const [rawView, setRawView] = useState<string | null>(null);
   /** 上传中：显示进度条用；null = 没有在传 */
   const [uploading, setUploading] = useState<{ name: string; percent: number } | null>(null);
   /** 贴纸索引：渲染与补全都用它，启动时拉一次 */
@@ -743,10 +752,8 @@ export function ChatScreen({
           const showHeader = prevAuthor === null || prev.sender !== item.sender || prevAuthor !== author;
           return (
             <Pressable
-              // 长按一条消息就当作「回复这条」：比在每行塞一个按钮干净
-              onLongPress={() =>
-                setReplyTo({ ts: item.ts, sender: item.sender || '未知', body: item.body })
-              }
+              // 长按 → 动作面板（回复 / 查看原始）
+              onLongPress={() => setMsgActions(item)}
               delayLongPress={400}
               onLayout={(e) => {
                 if (!__DEV__) return;
@@ -776,12 +783,18 @@ export function ChatScreen({
                 {/* SekaiBody 的根 View 不吃 style（只传给内部 Text），
                     要占满行宽把时戳顶到右缘得自己包一层 */}
                 <View style={styles.bodyFill}>
-                  <SekaiBody
-                    body={body}
-                    style={styles.body}
-                    onJumpTo={jumpTo}
-                    lookup={(ts) => byTs.get(ts)}
-                  />
+                  {settings.showRaw ? (
+                    <Text style={styles.body} selectable>
+                      {item.body}
+                    </Text>
+                  ) : (
+                    <SekaiBody
+                      body={body}
+                      style={styles.body}
+                      onJumpTo={jumpTo}
+                      lookup={(ts) => byTs.get(ts)}
+                    />
+                  )}
                 </View>
                 <Text style={styles.time}>{formatMessageTime(item.ts)}</Text>
               </View>
@@ -1007,6 +1020,37 @@ export function ChatScreen({
         visible={membersOpen}
         members={state.members}
         onClose={() => setMembersOpen(false)}
+        selfId={state.identityId}
+        canDm={settings.mode === 'direct' && !!state.identityId && !!onOpenDm}
+        onDm={
+          onOpenDm
+            ? (peerId, peerName) => {
+                setMembersOpen(false);
+                onOpenDm(peerId, peerName, room);
+              }
+            : undefined
+        }
+      />
+
+      <MessageActionsSheet
+        visible={!!msgActions}
+        onReply={
+          msgActions
+            ? () =>
+                setReplyTo({
+                  ts: msgActions.ts,
+                  sender: msgActions.sender || '未知',
+                  body: msgActions.body,
+                })
+            : undefined
+        }
+        onViewRaw={() => setRawView(msgActions?.body ?? '')}
+        onClose={() => setMsgActions(null)}
+      />
+      <RawMessageSheet
+        visible={rawView !== null}
+        body={rawView ?? ''}
+        onClose={() => setRawView(null)}
       />
 
       {panel === 'stickers' ? (
@@ -1022,7 +1066,8 @@ export function ChatScreen({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles() {
+  return StyleSheet.create({
   root: { flex: 1, backgroundColor: rgb(color.canvas) },
   header: {
     flexDirection: 'row',
@@ -1187,4 +1232,5 @@ const styles = StyleSheet.create({
     backgroundColor: rgb(color.accentFill),
   },
   sendText: { color: rgb(color.fgOnAccent), fontWeight: '600' },
-});
+  });
+}

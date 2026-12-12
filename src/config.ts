@@ -9,6 +9,11 @@ import { getKey, setKey } from './db';
 /** 直连官方上游，还是连自己的中继（两套协议，见 src/net/）。 */
 export type ConnectionMode = 'direct' | 'relay';
 
+/** 配色，对齐上游 nightcord-palette（appearance.js 三选一）。 */
+export type PaletteId = 'gray-purple' | 'indigo' | 'plum-orchid';
+
+export const PALETTE_IDS: readonly PaletteId[] = ['gray-purple', 'indigo', 'plum-orchid'];
+
 export type Settings = {
   mode: ConnectionMode;
   /** 直连模式的上游地址 */
@@ -27,6 +32,10 @@ export type Settings = {
   notifications: boolean;
   /** 通知范围：全部消息，还是只有 @我 的 */
   notifyMode: 'all' | 'mention';
+  /** 外观配色（全局） */
+  palette: PaletteId;
+  /** 全局显示 SEKAI 原始正文（调试用；上游网页无此开关） */
+  showRaw: boolean;
 };
 
 /** 官方聊天后端。 */
@@ -44,6 +53,8 @@ export const DEFAULT_SETTINGS: Settings = {
   rooms: ['nightcord-default'],
   notifications: true,
   notifyMode: 'all',
+  palette: 'gray-purple',
+  showRaw: false,
 };
 
 /** 与 relay 的 rooms.mjs / 上游正则 `[a-z0-9-]{1,32}` 保持一致的房间名规范化。 */
@@ -94,8 +105,10 @@ export async function loadSettings(): Promise<Settings> {
     const normalized = Array.from(new Set(rooms.map(normalizeRoom).filter(Boolean)));
     if (!normalized.includes(merged.room)) normalized.unshift(merged.room);
     merged.rooms = normalized;
+    if (!PALETTE_IDS.includes(merged.palette)) merged.palette = 'gray-purple';
+    if (typeof merged.showRaw !== 'boolean') merged.showRaw = false;
 
-    let dirty = merged.mode !== parsed.mode;
+    let dirty = merged.mode !== parsed.mode || merged.palette !== parsed.palette;
     if (merged.mode === 'direct' && !merged.name.trim()) {
       merged.name = randomGuestName();
       dirty = true;

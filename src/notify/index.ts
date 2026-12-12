@@ -85,8 +85,16 @@ export type NotifyInput = {
 /**
  * 本地通知。v1 的通知链路止于 JS 存活期间；
  * 常驻前台服务（M4）落地后，通知改由原生层直接发。
+ *
+ * @param options.force 跳过「原生服务在发」「正在看这个房间」两道抑制。
+ *        开发设置里的测试通知用它——否则 dev build 上原生服务一活着，
+ *        这条按钮永远什么都不做。
+ * @returns 是否真的调度了一条通知。
  */
-export async function notifyMessage({ room, seq, sender, body }: NotifyInput): Promise<void> {
+export async function notifyMessage(
+  { room, seq, sender, body }: NotifyInput,
+  options: { force?: boolean } = {},
+): Promise<boolean> {
   // 只有"App 在前台且正看着这个房间"才不打扰；停在房间列表时也要通知。
   //
   // 原生服务活着时通知由它发，这里必须跳过，否则一条消息会弹两次。两个服务都要看：
@@ -94,8 +102,10 @@ export async function notifyMessage({ room, seq, sender, body }: NotifyInput): P
   //   - isUpstreamRunning()  直连服务（direct 模式）
   // 之前只看了前者，直连模式下这一行等于没写；更糟的是 JS 这边的「已就绪」标记
   // 在原生重连后不会重置，于是重放的历史也被当成新消息弹一遍。
-  if (nativeRelay.isRunning() || nativeRelay.isUpstreamRunning()) return;
-  if (appActive && viewingRoom === room) return;
+  if (!options.force) {
+    if (nativeRelay.isRunning() || nativeRelay.isUpstreamRunning()) return false;
+    if (appActive && viewingRoom === room) return false;
+  }
   try {
     await Notifications.scheduleNotificationAsync({
       content: {
@@ -105,7 +115,9 @@ export async function notifyMessage({ room, seq, sender, body }: NotifyInput): P
       },
       trigger: null,
     });
+    return true;
   } catch {
     // 没授通知权限时静默失败，不影响收消息
+    return false;
   }
 }
