@@ -17,7 +17,10 @@ Shadow 的 README 说它自己「说不好能做什么」；Maze 的目标倒是
 
 ## 它现在能做什么
 
-- 房间列表：一次订阅多个房间，带未读角标；被 @ 时角标变红并标 `@`；点进去才算已读；
+- **三栏主界面**：公开频（房间大厅）/ 私信 / 好友，左右滑动或点底部导航切换，三栏状态各自保留；
+- **房间大厅**：官方频道、公开房间（分页）、我的房间；点公开房间先确认再加入，支持邀请链接与房间 id；
+- **用户房（ManagedRoom）**：文本收发、历史分页、在线人数、显示规则确认、离开房间；
+- 已订阅的旧房间：一次订阅多个房间，带未读角标；被 @ 时角标变红并标 `@`；点进去才算已读；
 - 直连官方后端：每房间一条 WebSocket，服务端重放最近 100 条历史，
   断线自动重连（带退避 + 静默检测）；「哪条是我发的」按消息里的 `user.id` 判，不靠昵称；
 - SEKAI Pass 登录：PKCE，回调走包名深链（`uk.nightcord.mobile://oauth/callback`，
@@ -34,7 +37,10 @@ Shadow 的 README 说它自己「说不好能做什么」；Maze 的目标倒是
 - 会话里 @ 到自己的消息会高亮并标 `@你`；
 - development build 下由原生前台服务保活（中继、直连各一个 `dataSync` 服务）：
   退到后台、锁屏都能收通知，点通知直接深链回房间；
-- 会话页可看在线成员名单（原生层维护，随上游 presence 更新）。
+- 会话页可看在线成员名单（原生层维护，随上游 presence 更新）；
+- **私信**：会话列表（全部 / 请求 / 已隐藏）、线程内拒收/隐藏、好友栏发起私信；
+- **好友**：我的好友 / 好友请求 / 添加好友，按昵称、@用户名或完整 ID 搜索；
+- 设置分二级菜单：连接与账号、通知、外观、开发设置（测试通知 / 强制重连 / 诊断）。
 
 ## 它现在**不能**做什么
 
@@ -42,6 +48,9 @@ Shadow 的 README 说它自己「说不好能做什么」；Maze 的目标倒是
 
 - **开机不自启**：重启手机后需要手动打开一次 App，之后靠 `START_STICKY` 保活。
   manifest 里还没有 boot receiver。
+- **用户房没有后台通知**：ManagedRoom 只有 JS WebSocket，退到后台就断（旧房间走原生前台服务）。
+- **用户房页面还是最小实现**：成员名单、贴纸、回复、上传、语音都还没接（见任务 T2）。
+- **大厅只支持直连**：自建中继没有房间目录，只能进已订阅的旧房间。
 - **「仅 @我」的通知过滤只管 JS 路径**：由原生前台服务弹出的通知（后台/锁屏时收到的那些）
   暂不过滤，每条非自己的消息都会弹。两者同时开着时以原生路径为准。
 - 图片/贴纸走 expo-image 的磁盘缓存，但**没有**预下载，弱网下仍是一张张地加载。
@@ -94,6 +103,9 @@ src/db.ts                  expo-sqlite：messages / outbox / kv
 src/store.ts               useSyncExternalStore 的极简状态容器
 src/net/client.ts          ClientRouter：直连/中继模式切换
 src/net/upstream-ws.ts     直连官方后端的 WS 客户端（访客 cookie / 重连 / 历史）
+src/net/rooms/             房间大厅与用户房：types（id/链接解析）/ api / lobby / session
+src/net/friends/           好友：/api/social 的类型、状态与管理器
+src/net/dm/                私信：/api/dm 管理器、状态、列表视图模型
 src/net/relay-ws.ts        中继 WS 客户端（鉴权/订阅/心跳/退避/outbox）
 src/net/guest-session.ts   直连模式的访客 cookie 获取与续期
 src/net/sekai-pass.ts      SEKAI Pass 登录的 JS 薄壳（凭据由原生层持有）
@@ -103,9 +115,14 @@ src/notify/index.ts        JS 侧本地通知（原生服务不在时的兜底�
 src/sekai/tokenize.ts      从网页端 sekai-renderer.js 移植的分词器
 src/sekai/render.tsx       RN 渲染子集
 src/sekai/mention.ts       「这条在 @ 我吗」：Mention token + 纯文本 @
-src/ui/*.tsx               房间列表、会话页、设置页、在线成员名单
+src/ui/MainScreen.tsx      三栏主界面（横向分页 + 底部导航）
+src/ui/RoomsPane.tsx       公开频：房间大厅
+src/ui/ManagedRoomScreen.tsx  用户房会话（ManagedRoom）
+src/ui/DmPane.tsx          私信列表（三过滤器）
+src/ui/FriendsPane.tsx     好友面板
+src/ui/*.tsx               会话页、设置页、在线成员名单、私信线程等
 modules/relay-service/     Kotlin Expo Module：双前台服务 + 原生 WS + SEKAI Pass
-test/*.test.ts             15 个单测（分词器含与网页端逐 token 差分对比）
+test/*.test.ts             25 个测试文件、198 条用例（含与网页端逐 token 的差分对比）
 ```
 
 ## 构建
@@ -126,7 +143,9 @@ test/*.test.ts             15 个单测（分词器含与网页端逐 token 差�
 1. **开机自启**：boot receiver（`RECEIVE_BOOT_COMPLETED`），重启后按持久化参数拉起前台服务；
 2. 原生通知路径补上「仅 @我」过滤，与 JS 侧的 `notifyMode` 对齐；
 3. 图片/贴纸预下载，弱网不再一张张加载；
-4. 用电量优化白名单引导页（告诉用户怎么把 App 从电池优化里放出来）。
+4. 用电量优化白名单引导页（告诉用户怎么把 App 从电池优化里放出来）；
+5. 用户房对齐公频聊天样式（成员名单/贴纸/回复/上传/语音，任务 T2）；
+6. 房间管理：创建房间、改资料、邀请管理。
 
 ## 文档
 
@@ -134,6 +153,7 @@ test/*.test.ts             15 个单测（分词器含与网页端逐 token 差�
 - **[docs/QUIRKS.md](docs/QUIRKS.md)** - 上游那些「看着像 bug、但确实是设计如此」的行为（比如 AI 人设的回复是以人类自己的身份发出的），以及 Maze 的应对，每条都有源码/实机证据。改渲染或发送逻辑之前先看一眼，能省掉一轮误判。
 - **[docs/TESTING.md](docs/TESTING.md)** - 验证命令与实机测试报告（某个时间点的快照，会过期）。
 - **[docs/DEV-NOTES.md](docs/DEV-NOTES.md)** - 开发笔记：本机构建环境、网络坑、与计划的偏差。不是用户文档，是写给维护者的杂记。
+- **[docs/ROOMS.md](docs/ROOMS.md)** - 两套房间（旧聊天室 / 用户房）的协议差异、大厅接口、加入入口与已知限制。改 `src/net/rooms/` 之前先读。
 
 ## 贡献与安全
 
