@@ -99,3 +99,22 @@ RN autolinking 把包名缓存在 `android/build/generated/autolinking/autolinki
    membership（renew 内部自校验 membership 和身份）。
 3. 在线名单：JS `onopen` / 原生 `onOpen` 时清空该房间的 roster，
    服务端的 joined 重放随即重建一份全量名单。
+
+## 上游剧透预览语义变更（2026-12-13，待同步）
+
+`test/reply.test.ts` 的「引用文字提取与 nightcord 上游一致」现在是红的。原因不是 Maze 改坏，
+是上游在 2026-12-11/12 改了三处渲染语义：
+
+- `b319a3f mask formatted text inside unrevealed spoilers`
+- `6b42aa6 keep code out of inline formatting`
+- `1437cd9 size every sticker of a multi-line message the same`
+
+差分对比里，上游对**未揭开**的剧透给出的纯文本是 `[剧透内容]`，Maze 仍是 `剧透`
+（`src/sekai/reply.ts` 的提取 / `toPlainText`）。
+
+这条测试会直接读 `../nightcord` 的上游源码，所以上游一 pull 就会变红，属于「跟着上游走」的信号，
+不是本地回归。同步上游时一起处理：
+
+1. `node --test test/reply.test.ts` 复现，确认差异出现在哪几条语料
+2. 按上游 `js/renderer/text.js` 的新规则调整 Maze 的纯文本提取（剧透遮罩、代码不参与行内格式）
+3. 跑全量 `npm test`，确认差分用例回到 200/200
