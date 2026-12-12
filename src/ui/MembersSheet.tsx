@@ -5,61 +5,34 @@
  *
  * 在线列表面板。上游在侧栏有一列成员，手机上做成从房间头部点开的浮层。
  *
- * 头像先不做真实图片（那要改消息表存 avatarUrl），但沿用上游的默认方案：
- * 名字首字符 + 按 FNV-1a 从八种身份色里挑一个（identityIndex 早就实现了），
- * 所以同一个人在任何地方都是同一个颜色。
+ * 头像统一走 Avatar：有 avatarUrl 就显示真实头像，没有（或加载失败）回落到
+ * 「名字首字符 + 身份色」，同一个人在任何界面同一个颜色。
  */
 
-import { Image } from 'expo-image';
-import { useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Member } from '../sekai/presence';
-import { color, identity, identityInk, identityIndex, radius, rgb, space, text } from './theme';
-
-function initial(name: string): string {
-  return (name.trim()[0] ?? '?').toUpperCase();
-}
-
-export function MemberAvatar({ member, size = 36 }: { member: Member; size?: number }) {
-  const tint = identity[identityIndex(member.name)];
-  const ink = identityInk[identityIndex(member.name)];
-  const [failed, setFailed] = useState(false);
-
-  if (member.avatarUrl && !failed) {
-    return (
-      <Image
-        source={member.avatarUrl}
-        style={{ width: size, height: size, borderRadius: size / 2 }}
-        contentFit="cover"
-        cachePolicy="memory-disk"
-        recyclingKey={member.id}
-        onError={() => setFailed(true)}
-      />
-    );
-  }
-  return (
-    <View
-      style={[
-        styles.badge,
-        { width: size, height: size, borderRadius: size / 2, backgroundColor: rgb(tint) },
-      ]}
-    >
-      <Text style={[styles.badgeText, { color: rgb(ink), fontSize: size * 0.42 }]}>
-        {initial(member.name)}
-      </Text>
-    </View>
-  );
-}
+import { Avatar } from './Avatar';
+import { color, radius, rgb, space, text, useStyles } from './theme';
 
 export function MembersSheet({
   visible,
   members,
   onClose,
+  onDm,
+  selfId,
+  canDm,
 }: {
   visible: boolean;
   members: Member[];
   onClose: () => void;
+  /** 点「发私信」：带上 peerId，由调用方创建会话并打开线程 */
+  onDm?: (peerId: string, peerName: string) => void;
+  /** 自己的 user.id（跳过自己） */
+  selfId?: string;
+  /** 是否允许发起私信（已登录 SEKAI Pass + direct 模式） */
+  canDm?: boolean;
 }) {
+  const styles = useStyles(createStyles);
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <Pressable style={styles.scrim} onPress={onClose}>
@@ -78,11 +51,20 @@ export function MembersSheet({
             ) : (
               members.map((member) => (
                 <View key={member.id} style={styles.row}>
-                  <MemberAvatar member={member} />
+                  <Avatar name={member.name} avatarUrl={member.avatarUrl} seed={member.id} />
                   <Text style={styles.name} numberOfLines={1}>
                     {member.name}
                   </Text>
                   {member.authenticated ? <Text style={styles.verified}>SEKAI Pass</Text> : null}
+                  {canDm && onDm && member.authenticated && member.id !== selfId ? (
+                    <Pressable
+                      onPress={() => onDm(member.id, member.name)}
+                      hitSlop={8}
+                      style={styles.dmButton}
+                    >
+                      <Text style={styles.dmButtonText}>私信</Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               ))
             )}
@@ -93,7 +75,8 @@ export function MembersSheet({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles() {
+  return StyleSheet.create({
   scrim: { flex: 1, backgroundColor: rgb(color.scrim, 0.6), justifyContent: 'flex-end' },
   sheet: {
     maxHeight: '70%',
@@ -123,7 +106,14 @@ const styles = StyleSheet.create({
   },
   name: { flexShrink: 1, color: rgb(color.fg), fontSize: text.md },
   verified: { color: rgb(color.fgSubtle), fontSize: text.micro, marginLeft: 'auto' },
-  badge: { alignItems: 'center', justifyContent: 'center' },
-  badgeText: { fontWeight: '700' },
+  dmButton: {
+    marginLeft: space.sm,
+    paddingHorizontal: space.md,
+    paddingVertical: space.xs,
+    borderRadius: radius.md,
+    backgroundColor: rgb(color.accentFill),
+  },
+  dmButtonText: { color: rgb(color.fgOnAccent), fontSize: text.label, fontWeight: '600' },
   empty: { color: rgb(color.fgMuted), fontSize: text.sm, padding: space.xl },
-});
+  });
+}

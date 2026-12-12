@@ -35,6 +35,14 @@ class RelayServiceModule : Module() {
     Function("authState") { SekaiPass.state() }
 
     /**
+     * 取有效 access token（快过期会先刷新）。凭据仍留在原生层，JS 用完即弃、不落盘。
+     * DM REST/WS 需要 Bearer；未登录或刷新失败返回 null。
+     */
+    AsyncFunction("accessToken") { force: Boolean, promise: expo.modules.kotlin.Promise ->
+      SekaiPass.accessToken(force) { token -> promise.resolve(token) }
+    }
+
+    /**
      * 开始登录：返回要在系统浏览器里打开的授权地址。
      * 浏览器授权后 IdP 302 到 uk.nightcord.mobile://oauth/callback，
      * 系统按 intent-filter 拉起 App，JS 的 Linking 收到后经 deliverLoginCallback 回到这里。

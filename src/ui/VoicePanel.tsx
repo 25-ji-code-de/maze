@@ -20,7 +20,8 @@ import type { VoiceMember, VoiceState } from '../voice/manager.ts';
 import { voiceSession } from '../net/client';
 import { chatStore } from '../store';
 import { HeadsetIcon, MicIcon, MicOffIcon } from '../sekai/components/icons';
-import { color, identity, identityIndex, identityInk, radius, rgb, space, text } from './theme';
+import { Avatar } from './Avatar';
+import { color, radius, rgb, space, text, useStyles } from './theme';
 
 /**
  * 语音频道 UI：Discord 式三段结构（对齐上游 voice-ui.js 的信息架构）——
@@ -61,6 +62,7 @@ export function VoiceProvider({
   enabled: boolean;
   children: ReactNode;
 }) {
+  const styles = useStyles(createStyles);
   // status 进 effect 依赖：文字聊天连上之前 source 是空串，attach 会拿到空 base；
   // 上线事件触发重 attach，session 发现 base 变了会重建 manager
   const status = useSyncExternalStore(chatStore.subscribe, () => chatStore.getState().status);
@@ -141,6 +143,7 @@ function attention(voice: VoiceState): boolean {
 
 /** 聊天头部右上角的语音 pill。 */
 export function VoiceToggle() {
+  const styles = useStyles(createStyles);
   const ctx = useVoice();
   if (!ctx) return null;
   const { voice, toggleCollapsed } = ctx;
@@ -179,18 +182,6 @@ export function VoiceToggle() {
   );
 }
 
-/** 成员行的头像圆：亮色底 + 深色首字母，配色和哈希都照上游 memberAvatar。 */
-function MemberAvatar({ name, size = 24 }: { name: string; size?: number }) {
-  const index = identityIndex(name);
-  return (
-    <View style={[styles.avatar, { width: size, height: size, borderRadius: size / 2, backgroundColor: rgb(identity[index]) }]}>
-      <Text style={[styles.avatarText, { color: rgb(identityInk[index]), fontSize: size * 0.44 }]}>
-        {Array.from(name)[0]?.toUpperCase() ?? '?'}
-      </Text>
-    </View>
-  );
-}
-
 function memberMicLabel(member: VoiceMember, self: boolean, selfMic: boolean): string {
   const open = self ? selfMic : (member.microphone ?? member.publishing);
   return open ? '麦克风已开启' : '仅收听模式';
@@ -198,6 +189,7 @@ function memberMicLabel(member: VoiceMember, self: boolean, selfMic: boolean): s
 
 /** 顶栏下方的语音面板：未加入是成员预览条，已加入是通话控制条。 */
 export function VoiceBar() {
+  const styles = useStyles(createStyles);
   const ctx = useVoice();
   if (!ctx) return null;
   const { voice, manager, collapsed, toggleCollapsed, membersCollapsed, toggleMembersCollapsed, toggleMicrophone, permissionDenied } =
@@ -241,7 +233,7 @@ export function VoiceBar() {
               const self = member.memberId === manager.selfMemberId;
               return (
                 <View key={member.memberId} style={styles.memberRow}>
-                  <MemberAvatar name={member.user.displayName} />
+                  <Avatar name={member.user.displayName} />
                   <Text style={styles.memberName} numberOfLines={1}>
                     {member.user.displayName}
                     {self ? '（您）' : ''}
@@ -266,7 +258,7 @@ export function VoiceBar() {
         <View style={styles.avatarStack}>
           {voice.members.slice(0, 4).map((member, index) => (
             <View key={member.memberId} style={{ marginLeft: index === 0 ? 0 : -8 }}>
-              <MemberAvatar name={member.user.displayName} size={20} />
+              <Avatar name={member.user.displayName} size={20} />
             </View>
           ))}
         </View>
@@ -298,7 +290,7 @@ export function VoiceBar() {
         <View style={styles.members}>
           {voice.members.map((member) => (
             <View key={member.memberId} style={styles.memberRow}>
-              <MemberAvatar name={member.user.displayName} />
+              <Avatar name={member.user.displayName} />
               <Text style={styles.memberName} numberOfLines={1}>
                 {member.user.displayName}
               </Text>
@@ -313,7 +305,8 @@ export function VoiceBar() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles() {
+  return StyleSheet.create({
   toggle: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -371,8 +364,7 @@ const styles = StyleSheet.create({
   memberName: { flex: 1, color: rgb(color.fgMuted), fontSize: text.label },
   memberMic: { color: rgb(color.fgSubtle), fontSize: text.meta },
   memberMicOff: { color: rgb(color.warning) },
-  avatar: { alignItems: 'center', justifyContent: 'center' },
-  avatarText: { fontWeight: '700' },
   avatarStack: { flexDirection: 'row', alignItems: 'center' },
   previewCount: { flex: 1, color: rgb(color.fgMuted), fontSize: text.label },
 });
+}

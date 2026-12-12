@@ -98,3 +98,12 @@ export function subscribe(listener: (state: AuthState) => void): () => void {
     listener(event.state ?? current());
   });
 }
+
+/**
+ * 有效 access token（DM 用）。凭据在原生层刷新，JS 按需取、用完即弃。
+ * @param force 上游明确报登录失效时强制换一次
+ * @returns null = 未登录或刷新失败
+ */
+export async function accessToken(force = false): Promise<string | null> {
+  return nativeRelay.accessToken(force);
+}

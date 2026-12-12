@@ -26,6 +26,7 @@ type NativeRelayModule = {
   guestCookie(): string;
   roomMembers(room: string): string;
   authState(): AuthState;
+  accessToken(force: boolean): Promise<string | null>;
   beginLogin(): string;
   cancelLogin(): void;
   logout(): void;
@@ -121,6 +122,19 @@ const EMPTY_AUTH: AuthState = {
 
 export function authState(): AuthState {
   return native ? native.authState() : EMPTY_AUTH;
+}
+
+/**
+ * 有效 access token（DM REST/WS 用）。快过期会先走原生刷新；
+ * 未登录 / 刷新失败返回 null。token 不落 JS 存储。
+ */
+export async function accessToken(force = false): Promise<string | null> {
+  if (!native) return null;
+  try {
+    return await native.accessToken(force);
+  } catch {
+    return null;
+  }
 }
 
 /**
