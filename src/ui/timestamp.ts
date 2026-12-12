@@ -23,6 +23,24 @@ const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '�
 const pad = (value: number) => String(value).padStart(2, '0');
 
 /**
+ * 列表右侧的短时间（上游 dm 列表的 listTime）：今天 `HH:mm`，其它 `M/D`。
+ * 与消息时戳的规则不同——列表里不需要秒，也不补 25 时制括号。
+ */
+export function formatListTime(timestamp: number, now = Date.now()): string {
+  if (!timestamp || !Number.isFinite(timestamp)) return '';
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return '';
+
+  const today = new Date(now);
+  const sameDay =
+    date.getFullYear() === today.getFullYear() &&
+    date.getMonth() === today.getMonth() &&
+    date.getDate() === today.getDate();
+  if (sameDay) return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return `${date.getMonth() + 1}/${date.getDate()}`;
+}
+
+/**
  * @param timestamp 消息时间（毫秒）
  * @param now       当前时间，默认取系统时间；测试时注入固定值
  */

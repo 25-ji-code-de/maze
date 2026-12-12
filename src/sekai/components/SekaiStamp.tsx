@@ -10,7 +10,7 @@
 import { Image } from 'expo-image';
 import { useState } from 'react';
 import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { color, rgb, space, text } from '../../ui/theme';
+import { color, rgb, space, text, useStyles } from '../../ui/theme';
 import { stickerSize } from '../layout';
 import { descBool, resolveResource, stampSource } from '../resolve';
 
@@ -23,6 +23,7 @@ export function SekaiStamp({
   desc: Record<string, string>;
   single: boolean;
 }) {
+  const styles = useStyles(createStyles);
   const { width } = useWindowDimensions();
   const [failed, setFailed] = useState(false);
 
@@ -49,10 +50,12 @@ export function SekaiStamp({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles() {
+  return StyleSheet.create({
   // 单贴纸整条消息：块级、靠左、留点上下空
   singleWrapper: { alignSelf: 'flex-start', marginVertical: space.xs },
   // 行内贴纸：跟文字排在一行里
   inlineWrapper: { marginHorizontal: space.xs, alignSelf: 'center' },
   broken: { color: rgb(color.fgMuted), fontSize: text.lg },
 });
+}

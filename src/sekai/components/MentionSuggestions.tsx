@@ -10,7 +10,7 @@
  */
 
 import { StyleSheet, Pressable, ScrollView, Text, View } from 'react-native';
-import { color, radius, rgb, space, text } from '../../ui/theme';
+import { color, radius, rgb, space, text, useStyles } from '../../ui/theme';
 
 export type MentionCandidate = {
   type: 'all' | 'ai' | 'user';
@@ -45,6 +45,7 @@ export function MentionSuggestions({
   query: string;
   onPick: (candidate: MentionCandidate) => void;
 }) {
+  const styles = useStyles(createStyles);
   const matches = filterMentionCandidates(candidates, query);
   if (!matches.length) return null;
 
@@ -76,7 +77,8 @@ export function MentionSuggestions({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles() {
+  return StyleSheet.create({
   bar: {
     backgroundColor: rgb(color.surface),
     borderTopWidth: 1,
@@ -95,3 +97,4 @@ const styles = StyleSheet.create({
   name: { color: rgb(color.accent), fontSize: text.sm, fontWeight: '600' },
   detail: { color: rgb(color.fgSubtle), fontSize: text.micro, marginTop: 1 },
 });
+}

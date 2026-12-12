@@ -12,7 +12,7 @@
 import { Image } from 'expo-image';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { color, radius, rgb, space, text } from '../../ui/theme';
+import { color, radius, rgb, space, text, useStyles } from '../../ui/theme';
 import {
   type StickerIndex,
   categoryLabel,
@@ -24,6 +24,7 @@ import {
 const COLUMNS = 4;
 
 export function StickerKeyboard({ onPick }: { onPick: (code: string) => void }) {
+  const styles = useStyles(createStyles);
   const { height } = useWindowDimensions();
   const [index, setIndex] = useState<StickerIndex>(() => peekIndex());
   const [category, setCategory] = useState<string>(() => peekIndex().categories[0] ?? 'ick');
@@ -101,7 +102,8 @@ export function StickerKeyboard({ onPick }: { onPick: (code: string) => void }) 
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles() {
+  return StyleSheet.create({
   keyboard: {
     backgroundColor: rgb(color.surface),
     borderTopWidth: 1,
@@ -134,3 +136,4 @@ const styles = StyleSheet.create({
   image: { width: '86%', height: '86%' },
   empty: { color: rgb(color.fgMuted), fontSize: text.sm, padding: space.lg },
 });
+}

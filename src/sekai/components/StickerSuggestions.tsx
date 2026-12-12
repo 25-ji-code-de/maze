@@ -10,7 +10,7 @@
 
 import { Image } from 'expo-image';
 import { StyleSheet, Pressable, ScrollView, Text, View } from 'react-native';
-import { color, radius, rgb, space, text } from '../../ui/theme';
+import { color, radius, rgb, space, text, useStyles } from '../../ui/theme';
 import { type Sticker, type StickerIndex, searchStickers } from '../stickers';
 
 export function StickerSuggestions({
@@ -22,6 +22,7 @@ export function StickerSuggestions({
   query: string;
   onPick: (sticker: Sticker) => void;
 }) {
+  const styles = useStyles(createStyles);
   const matches = searchStickers(index, query).slice(0, 40);
   if (!matches.length) return null;
 
@@ -53,7 +54,8 @@ export function StickerSuggestions({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles() {
+  return StyleSheet.create({
   bar: {
     backgroundColor: rgb(color.surface),
     borderTopWidth: 1,
@@ -65,3 +67,4 @@ const styles = StyleSheet.create({
   image: { width: 44, height: 44 },
   label: { color: rgb(color.fgMuted), fontSize: text.micro, marginTop: 2 },
 });
+}

@@ -7,14 +7,21 @@
  *   primitives.css  —— 全世界通用的刻度（字号/间距/圆角/动效）
  *   contract.css    —— 语义契约（每个世界都必须定义全部 token）
  *   world-night.css —— 当前应用用的世界（nightcord 自己的紫罗兰）
+ *   palettes.css    —— 配色三选一（gray-purple / indigo / plum-orchid）
  *
  * 颜色一律写成 RGB 三元组、用 rgb() 拼透明度，不存十六进制：
  * 上游 contract.css 的注释解释过为什么——同一个颜色有 hex 和三元组两种写法时
  * 一定会漂移（sekai-pass 的 --error-color 就在 #e57373 和 229 115 115 之间错过）。
  * 只有一种写法就不会漂。
+ *
+ * 换配色：setPalette() 改 color 并 bump version；组件用 useStyles(factory)
+ * 在 version 变化时重跑 StyleSheet.create——模块级 create 会在首次 import
+ * 时把 rgb() 算死，只改 color 对象画布不会跟着变。
  */
 
+import { useMemo, useSyncExternalStore } from 'react';
 import type { TextStyle } from 'react-native';
+import type { PaletteId } from '../config';
 
 export type Triple = readonly [number, number, number];
 
@@ -27,8 +34,9 @@ export function rgb(color: Triple, alpha = 1): string {
  * world-night 的语义色板（world-night.css:18-53）。
  * 前缀含义按 contract.css：canvas 是桌面，surface 是桌面上的板，
  * surfaceRaised 是再抬一层（弹窗），surfaceSunken 是刻进去的槽（输入框）。
+ * 可被 setPalette 覆盖；语义色（danger 等）三套配色共用。
  */
-export const color = {
+export const color: Record<string, Triple> = {
   canvas: [80, 71, 106], // #50476a
   surface: [63, 53, 91], // #3f355b
   surfaceRaised: [43, 38, 51], // #2b2633
@@ -60,7 +68,145 @@ export const color = {
   success: [129, 199, 132],
   warning: [250, 166, 26],
   info: [56, 189, 248],
-} as const satisfies Record<string, Triple>;
+};
+
+/** 可被配色覆盖的键（语义色/scrim 不进表）。 */
+type PaletteTokens = Partial<Record<string, Triple>>;
+
+/**
+ * 上游 nightcord/css/palettes.css 的 --nc-* → mobile 语义键。
+ * gray-purple 即当前默认（与 world-night 一致）。
+ */
+export const PALETTES: Record<PaletteId, PaletteTokens> = {
+  'gray-purple': {
+    canvas: [80, 71, 106],
+    surface: [63, 53, 91],
+    surfaceRaised: [43, 38, 51],
+    surfaceSunken: [30, 27, 36],
+    surfaceHover: [61, 55, 80],
+    surfaceCard: [47, 39, 63],
+    surfaceCardLive: [53, 46, 70],
+    line: [255, 255, 255],
+    lineStrong: [255, 255, 255],
+    divider: [43, 38, 51],
+    fg: [255, 255, 255],
+    fgMuted: [189, 189, 189],
+    fgSubtle: [136, 136, 136],
+    fgOnAccent: [255, 255, 255],
+    accent: [167, 139, 250],
+    accentHover: [196, 181, 253],
+    accentDeep: [124, 111, 172],
+    accentFill: [124, 111, 172],
+  },
+  indigo: {
+    canvas: [61, 64, 112],
+    surface: [46, 47, 91],
+    surfaceRaised: [36, 38, 66],
+    surfaceSunken: [30, 32, 60],
+    surfaceHover: [54, 55, 97],
+    surfaceCard: [36, 38, 66],
+    surfaceCardLive: [46, 49, 82],
+    line: [211, 220, 248],
+    lineStrong: [211, 220, 248],
+    divider: [33, 35, 67],
+    fg: [238, 242, 255],
+    fgMuted: [190, 197, 227],
+    fgSubtle: [159, 169, 205],
+    fgOnAccent: [255, 255, 255],
+    accent: [181, 189, 245],
+    accentHover: [211, 220, 248],
+    accentDeep: [84, 90, 149],
+    accentFill: [84, 90, 149],
+  },
+  'plum-orchid': {
+    canvas: [63, 51, 82],
+    surface: [46, 36, 61],
+    surfaceRaised: [38, 29, 51],
+    surfaceSunken: [51, 40, 68],
+    surfaceHover: [58, 45, 80],
+    surfaceCard: [54, 43, 71],
+    surfaceCardLive: [71, 58, 92],
+    line: [239, 235, 245],
+    lineStrong: [239, 235, 245],
+    divider: [36, 28, 48],
+    fg: [239, 235, 245],
+    fgMuted: [178, 168, 192],
+    fgSubtle: [133, 122, 153],
+    fgOnAccent: [255, 255, 255],
+    accent: [210, 163, 232],
+    accentHover: [231, 205, 248],
+    accentDeep: [123, 92, 149],
+    accentFill: [123, 92, 149],
+  },
+};
+
+type ThemeState = { palette: PaletteId; version: number };
+
+type Listener = () => void;
+
+class ThemeStore {
+  private state: ThemeState = { palette: 'gray-purple', version: 0 };
+  private listeners = new Set<Listener>();
+
+  getState = (): ThemeState => this.state;
+
+  subscribe = (listener: Listener): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  set(patch: Partial<ThemeState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener();
+  }
+}
+
+export const themeStore = new ThemeStore();
+
+/** 非组件代码（纯渲染函数）注册的样式重建回调。 */
+const themeRefreshers = new Set<() => void>();
+
+/** 主题变化时跑一次；返回取消注册。 */
+export function onThemeChange(fn: () => void): () => void {
+  themeRefreshers.add(fn);
+  return () => {
+    themeRefreshers.delete(fn);
+  };
+}
+
+/** 应用配色并通知样式重建；同 id 不重复 bump。 */
+export function setPalette(id: PaletteId): void {
+  const tokens = PALETTES[id];
+  if (!tokens) return;
+  const current = themeStore.getState();
+  if (current.palette === id && current.version > 0) return;
+  Object.assign(color, tokens);
+  themeStore.set({ palette: id, version: current.version + 1 });
+  for (const refresh of themeRefreshers) {
+    try {
+      refresh();
+    } catch {
+      /* 单个注册方失败不影响其它 */
+    }
+  }
+}
+
+export function useThemeVersion(): number {
+  return useSyncExternalStore(themeStore.subscribe, () => themeStore.getState().version);
+}
+
+/**
+ * 按主题版本重建 StyleSheet。factory 内照旧写 rgb(color.x)——
+ * 调用时 color 已是 setPalette 之后的值。
+ */
+export function useStyles<T>(create: () => T): T {
+  const version = useThemeVersion();
+  // create 每次渲染都是新闭包，但只依赖 version：配色没变就不重算
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(create, [version]);
+}
 
 /** contract.css: 世界自带的默认透明度（线只有这一条，别处再写就是重复）。 */
 export const alpha = {
@@ -68,16 +214,6 @@ export const alpha = {
   lineStrong: 0.2,
   divider: 1,
   scrim: 0.92,
-} as const;
-
-/** 常写的三种描边，对应上游的 --sekai-hairline* 简写。 */
-export const hairline = {
-  /** 卡片/输入框/标签那圈头发丝 */
-  base: `1px solid ${rgb(color.line, alpha.line)}`,
-  /** 悬停/聚焦时的同一圈，加重 */
-  strong: `1px solid ${rgb(color.lineStrong, alpha.lineStrong)}`,
-  /** 布局区块之间的结构线（栏底、侧栏边） */
-  divider: `1px solid ${rgb(color.divider, alpha.divider)}`,
 } as const;
 
 /**

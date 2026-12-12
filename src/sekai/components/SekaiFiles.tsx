@@ -11,7 +11,7 @@
  */
 
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
-import { color, radius, rgb, space, text } from '../../ui/theme';
+import { color, radius, rgb, space, text, useStyles } from '../../ui/theme';
 import { fileSizeLabel, formatTime } from '../format';
 import { resolveResource } from '../resolve';
 import { SekaiImage } from './SekaiImage';
@@ -26,6 +26,7 @@ export type FileDesc = Record<string, string>;
 
 /** audio/* 有 title → 音乐卡；audio/* 无 title → 音频卡；其余 → 文件卡。 */
 export function SekaiFiles({ payload, desc }: { payload: string; desc: FileDesc }) {
+  const styles = useStyles(createStyles);
   const url = resolveResource(payload, 'file');
   const mime = (desc.type || 'application/octet-stream').toLowerCase();
   const name = desc.name || 'file';
@@ -91,6 +92,7 @@ export function SekaiAudioCard({
   duration?: string;
   size?: string;
 }) {
+  const styles = useStyles(createStyles);
   const durationLabel = formatTime(duration);
   const subtitle = [artist, album, durationLabel || size].filter(Boolean).join(' · ');
 
@@ -110,7 +112,8 @@ export function SekaiAudioCard({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles() {
+  return StyleSheet.create({
   fileCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -154,3 +157,4 @@ const styles = StyleSheet.create({
   audioMeta: { color: rgb(color.fgMuted), fontSize: text.label, marginTop: 2, fontVariant: ['tabular-nums'] },
   audioAction: { color: rgb(color.accent), fontSize: text.sm, marginLeft: space.sm },
 });
+}

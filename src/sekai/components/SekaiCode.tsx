@@ -9,7 +9,7 @@
 
 import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { color, font, radius, rgb, space, text } from '../../ui/theme';
+import { color, font, radius, rgb, space, text, useStyles } from '../../ui/theme';
 import { hasHighlight, parseLineSpec } from '../code';
 import { descBool } from '../resolve';
 
@@ -23,6 +23,7 @@ export function SekaiCode({
   payload: string;
   desc: Record<string, string>;
 }) {
+  const styles = useStyles(createStyles);
   const lang = desc.lang || 'plain';
   const name = desc.name || '';
   const collapsible = descBool(desc, 'collapse');
@@ -87,7 +88,8 @@ export function SekaiCode({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles() {
+  return StyleSheet.create({
   wrapper: {
     alignSelf: 'stretch',
     maxWidth: 400,
@@ -127,3 +129,4 @@ const styles = StyleSheet.create({
   },
   highlightText: { color: rgb(color.accentHover) },
 });
+}

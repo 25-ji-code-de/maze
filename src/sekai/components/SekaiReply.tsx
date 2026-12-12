@@ -8,7 +8,7 @@
  */
 
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { color, radius, rgb, space, text } from '../../ui/theme';
+import { color, radius, rgb, space, text, useStyles } from '../../ui/theme';
 import { replyPreview, type ReplyMessage } from '../reply';
 import { ReplyIcon } from './icons';
 
@@ -26,6 +26,7 @@ export function SekaiReply({
   lookup?: ReplyLookup;
   onJumpTo?: (ts: number) => void;
 }) {
+  const styles = useStyles(createStyles);
   const ts = Number(payload);
   const valid = Number.isFinite(ts) && ts > 0;
 
@@ -50,7 +51,8 @@ export function SekaiReply({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles() {
+  return StyleSheet.create({
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -70,3 +72,4 @@ const styles = StyleSheet.create({
     paddingRight: space.lg,
   },
 });
+}

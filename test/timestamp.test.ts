@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { formatMessageTime } from '../src/ui/timestamp.ts';
+import { formatListTime, formatMessageTime } from '../src/ui/timestamp.ts';
 
 const at = (y: number, mo: number, d: number, h: number, mi: number, s = 0) =>
   new Date(y, mo - 1, d, h, mi, s).getTime();
@@ -45,4 +45,13 @@ test('非法输入返回空串，不抛错', () => {
   assert.equal(formatMessageTime(0, NOW), '');
   assert.equal(formatMessageTime(Number.NaN, NOW), '');
   assert.equal(formatMessageTime(-1, NOW) === '', false); // 负数是个合法时间点，正常渲染
+});
+
+test('formatListTime：今天只给 HH:mm，其它给 M/D', () => {
+  assert.equal(formatListTime(at(2026, 11, 7, 9, 5), NOW), '09:05');
+  assert.equal(formatListTime(at(2026, 11, 7, 0, 5), NOW), '00:05');
+  assert.equal(formatListTime(at(2026, 11, 6, 23, 15), NOW), '11/6');
+  assert.equal(formatListTime(at(2025, 12, 31, 23, 59), NOW), '12/31');
+  assert.equal(formatListTime(0, NOW), '');
+  assert.equal(formatListTime(Number.NaN, NOW), '');
 });

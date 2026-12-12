@@ -24,7 +24,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { color, font, rgb, space, text } from '../ui/theme';
+import { color, font, onThemeChange, rgb, space, text } from '../ui/theme';
 import { SekaiCode } from './components/SekaiCode';
 import { SekaiEmbed } from './components/SekaiEmbed';
 import { SekaiAudioCard, SekaiFiles } from './components/SekaiFiles';
@@ -422,7 +422,8 @@ export function SekaiBody({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles() {
+  return StyleSheet.create({
   container: { flexShrink: 1 },
   bold: { fontWeight: '700' },
   italic: { fontStyle: 'italic' },
@@ -453,4 +454,12 @@ const styles = StyleSheet.create({
   },
   stickerBlock: { alignSelf: 'flex-start', marginVertical: space.xs },
   placeholder: { color: rgb(color.fgMuted), fontSize: text.lg, marginVertical: space.xxs },
+});
+}
+
+// 非组件渲染函数（renderNodes 等）不能用 hooks：模块级 styles + 换肤时重建。
+// 函数声明会提升，渲染时 styles 已初始化。
+let styles = createStyles();
+onThemeChange(() => {
+  styles = createStyles();
 });

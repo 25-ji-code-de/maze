@@ -12,7 +12,7 @@
 import { Image } from 'expo-image';
 import { useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { alpha, color, radius, rgb, space, text } from '../../ui/theme';
+import { alpha, color, radius, rgb, space, text, useStyles } from '../../ui/theme';
 import { IMAGE_PLACEHOLDER_HEIGHT, IMAGE_PLACEHOLDER_WIDTH, imageBox } from '../layout';
 import { descBool, resolveResource } from '../resolve';
 
@@ -23,6 +23,7 @@ export function SekaiImage({
   payload: string;
   desc: Record<string, string>;
 }) {
+  const styles = useStyles(createStyles);
   const url = resolveResource(payload, 'image');
   const alt = desc.alt || desc.name || '';
   const spoiler = descBool(desc, 'spoiler');
@@ -110,7 +111,8 @@ export function SekaiImage({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles() {
+  return StyleSheet.create({
   wrapper: { alignSelf: 'flex-start', marginVertical: space.sm },
   frame: {
     backgroundColor: rgb(color.scrim, 0.25),
@@ -157,3 +159,4 @@ const styles = StyleSheet.create({
   viewerImage: { width: '100%', height: '82%' },
   viewerCaption: { color: rgb(color.fgMuted), fontSize: text.sm, marginTop: space.lg },
 });
+}

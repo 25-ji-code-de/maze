@@ -10,7 +10,7 @@
 import { Image } from 'expo-image';
 import { useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
-import { color, radius, rgb, space, text } from '../../ui/theme';
+import { color, radius, rgb, space, text, useStyles } from '../../ui/theme';
 import { resolveResource } from '../resolve';
 
 const HEX = /^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$/;
@@ -36,6 +36,7 @@ export function SekaiEmbed({
   payload: string;
   desc: Record<string, string>;
 }) {
+  const styles = useStyles(createStyles);
   const url = payload.trim();
   const domain = desc.domain || hostOf(url);
   const title = desc.title || url;
@@ -82,7 +83,8 @@ export function SekaiEmbed({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles() {
+  return StyleSheet.create({
   card: {
     flexDirection: 'row',
     alignSelf: 'flex-start',
@@ -101,3 +103,4 @@ const styles = StyleSheet.create({
   desc: { color: rgb(color.fgMuted), fontSize: text.sm, marginTop: space.xxs },
   arrow: { color: rgb(color.fgMuted), fontSize: text.lg, paddingHorizontal: space.md, alignSelf: 'center' },
 });
+}
